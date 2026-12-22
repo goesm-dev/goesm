@@ -501,11 +501,12 @@ console.log(out.join("\n"));
 // names, 1.72 MB with the methods of math/big and encoding/asn1 (see
 // TestBundleSize's httpget), 1.60 MB with package unicode's tables of
 // letters, marks, numbers, punctuation, symbols and cases, 1.56 MB with
-// GODEBUG's bisect matcher and os.File, and 1.51 MB with the protobuf
-// runtime for messages and kinds of fields that the service does not have.
+// GODEBUG's bisect matcher and os.File, 1.51 MB with the protobuf runtime
+// for messages and kinds of fields that the service does not have, and 1.29
+// MB with json v2's encoder for json.Compact.
 func TestUseCaseWebClient(t *testing.T) {
 	requireNode(t)
-	const max = 1_340_000
+	const max = 1_260_000
 	res, err := build.Build(build.Options{Dir: testdata("usecases"), Patterns: []string{"./webclient"}, OutDir: t.TempDir(), Minify: true})
 	if err != nil {
 		t.Fatal(err)
