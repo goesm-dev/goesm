@@ -66,6 +66,10 @@ type valueFlow struct {
 	declared map[*types.Var]bool
 	stores   map[*types.Var][]valueStore
 	open     map[*types.Var]bool
+	// in are the variables that also get values the analysis does not see
+	// while it sees everything that reads them, as the parameters of a
+	// function that is called through a function value.
+	in map[*types.Var]bool
 	// copies are the variables whose values a variable may hold other
 	// than by a store (openReflected).
 	copies map[*types.Var][]*types.Var
@@ -76,7 +80,12 @@ type valueFlow struct {
 	lhs map[ast.Expr]bool
 }
 
-func (f *valueFlow) known(v *types.Var) bool { return f.declared[v] && !f.open[v] }
+// known reports whether the analysis sees every store in v.
+func (f *valueFlow) known(v *types.Var) bool { return f.followed(v) && !f.in[v] }
+
+// followed reports whether the analysis sees every use of the values stored
+// in v: v is read by name, or by the code that leaks says reads it.
+func (f *valueFlow) followed(v *types.Var) bool { return f.declared[v] && !f.open[v] }
 
 // copy makes variable i of vars, if there is one, hold the values of w.
 func (f *valueFlow) copy(vars *types.Tuple, i int, w *types.Var) {
@@ -664,6 +673,7 @@ func (p *Program) findFlow(convs *structConvs) *valueFlow {
 		declared: map[*types.Var]bool{},
 		stores:   map[*types.Var][]valueStore{},
 		open:     map[*types.Var]bool{},
+		in:       map[*types.Var]bool{},
 		copies:   map[*types.Var][]*types.Var{},
 		leaks:    map[*types.Var]bool{},
 		lhs:      map[ast.Expr]bool{},
@@ -694,9 +704,12 @@ func (p *Program) findFlow(convs *structConvs) *valueFlow {
 			}
 		}
 	}
-	// Reflection and JavaScript read the exported fields.
+	// Reflection reads the exported fields of the structs it reaches, and
+	// JavaScript those of the structs in the interface values it gets,
+	// which are not among these in a program without reflection.
+	inIface := !p.ifaceTypes.reflection && len(p.abi.ifaces) > 0
 	for f, v := range p.fieldVars {
-		if f.Exported() {
+		if f.Exported() && (inIface || p.ifaceTypes.fields[f]) {
 			flow.leaks[v] = true
 		}
 	}
@@ -724,8 +737,11 @@ func (p *Program) declareFunc(flow *valueFlow, info *types.Info, fn *types.Func,
 	for i := 0; i < params.Len(); i++ {
 		if v := params.At(i); flowType(v.Type()) {
 			flow.declared[v] = true
-			if !body || p.unseen[fn] {
+			if !body {
 				flow.open[v] = true
+			}
+			if p.unseen[fn] {
+				flow.in[v] = true
 			}
 			if target != nil {
 				flow.leaks[v] = true // the pull may declare other types
@@ -815,7 +831,10 @@ func (p *Program) collectStores(flow *valueFlow, info *types.Info, d ast.Decl) {
 		case *ast.RangeStmt:
 			for _, l := range []ast.Expr{n.Key, n.Value} {
 				if l != nil && n.Tok == token.ASSIGN {
-					open(p.varOf(info, l))
+					flow.lhs[unparen(l)] = true
+					if v := p.varOf(info, l); v != nil {
+						flow.in[v] = true
+					}
 				}
 			}
 		case *ast.UnaryExpr:

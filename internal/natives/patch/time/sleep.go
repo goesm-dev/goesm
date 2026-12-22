@@ -35,6 +35,7 @@ type hostTimer struct {
 	f      func(any, uintptr, int64)
 	arg    any
 	c      chan Time // drained by Stop and Reset; nil for AfterFunc
+	call   func()    // AfterFunc's function, called in a goroutine of its own if f is nil
 	period int64
 	id     int     // the armed host timer, or 0
 	seq    uintptr // tells a stale firing from the current one
@@ -64,6 +65,20 @@ func newTimer(when, period int64, f func(any, uintptr, int64), arg any, cp unsaf
 	return t
 }
 
+// AfterFunc waits for the duration to elapse and then calls f
+// in its own goroutine. It returns a [Timer] that can
+// be used to cancel the call using its Stop method.
+// The returned Timer's C field is not used and will be nil.
+//
+// The timer holds f as a func(), not in arg as Go's does: the blocking
+// analysis then knows that only a go statement calls f, and an f that
+// blocks makes no other call of a func() wait.
+func AfterFunc(d Duration, f func()) *Timer {
+	t := &Timer{initTimer: true, host: &hostTimer{call: f}}
+	t.host.start(when(d), 0)
+	return t
+}
+
 func newHostTimer(f func(any, uintptr, int64), arg any) *hostTimer {
 	h := &hostTimer{f: f, arg: arg}
 	h.c, _ = arg.(chan Time)
@@ -80,6 +95,10 @@ func (h *hostTimer) start(when, period int64) {
 		}
 		if h.period == 0 {
 			h.id = 0
+		}
+		if h.f == nil {
+			go h.call()
+			return
 		}
 		h.f(h.arg, seq, delta)
 	})
