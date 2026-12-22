@@ -106,6 +106,7 @@ Changes on `main` since v0.0.1-beta.9: [v0.0.1-beta.9...main](https://github.com
   - `chacha20poly1305` (`crypto/hpke`'s ChaCha20-Poly1305, `crypto/tls`) panicked with "invalid buffer overlap of output and input": the vendored `alias.AnyOverlap` compared addresses from `reflect.Value.Pointer`, so every pair of slices overlapped. It compares backing arrays and offsets, like `crypto/internal/fips140/alias`.
 - The initializer of an unused package variable is no longer left out when it changes a variable without pointers in it through its address, `var _ = add(&total)` where `add` writes `*p`, or an array through a slice of it.
 - A package variable whose initializer passes a function literal that waits is initialized before the program goes on, also when the declaration before it in the file is a function that nothing calls. goesm took the literal for a part of that function, which never runs, and did not await it (`testdata/programs/asyncflows/atinit`).
+- `encoding/json` follows the fixes of Go 1.27.2 to 1.27.5: a number out of the range of its float, `1e999`, leaves the field as it is and is 0 in an `any` instead of ±Inf, a map key of a string type is the string itself also when the type has a `MarshalText` method, and `UnsupportedValueError` holds the NaN or infinite value in its `Value` (`testdata/programs/jsonlegacy`).
 
 ### JS calling ABI
 

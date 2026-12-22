@@ -8,8 +8,8 @@ This directory compares the JavaScript goesm generates with the other ways of ru
 | --- | --- | --- |
 | **goesm** | an ES module per Go package (bundled here) | `goesm build -minify ./kernels` (this checkout) |
 | **GopherJS** | a JavaScript program | `gopherjs build -m ./jsmain` (GopherJS 1.21.0, Go 1.21.13) |
-| **Go wasm** | WebAssembly + `wasm_exec.js` | `GOOS=js GOARCH=wasm go build -ldflags=-s ./jsmain` (Go 1.27.1) |
-| **TinyGo wasm** | WebAssembly + `wasm_exec.js` | `tinygo build -target=wasm -opt=2 -no-debug ./jsmain` (TinyGo 0.42.0) |
+| **Go wasm** | WebAssembly + `wasm_exec.js` | `GOOS=js GOARCH=wasm go build -ldflags=-s ./jsmain` (Go 1.27.5) |
+| **TinyGo wasm** | WebAssembly + `wasm_exec.js` | `tinygo build -target=wasm -opt=2 -no-debug ./jsmain` (TinyGo 0.45.0) |
 
 Two references frame the numbers: **native Go** (the same kernels compiled by `go build` for the machine) and **hand-written JS** (the same workloads written by hand in idiomatic JavaScript, [js/handwritten.mjs](js/handwritten.mjs)), which shows what the JS engine itself makes of each workload.
 

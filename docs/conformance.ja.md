@@ -15,8 +15,8 @@ GOESM_CONFORMANCE=1 go test ./test -run TestGoConformance -v
 実行には、Node.js 22 以上と、完全な Go 配布物の `test/` ディレクトリが必要です。go.dev/dl や `actions/setup-go` で入れた Go は、完全な配布物です。`GOTOOLCHAIN` でダウンロードされた toolchain には `test/` が含まれないので、その場合は `GOESM_GOROOT_TEST` で `test/` の場所を指定します。
 
 ```sh
-curl -sSL https://go.dev/dl/go1.27.0.linux-amd64.tar.gz | tar xz -C /tmp
-GOTOOLCHAIN=go1.27.0 GOESM_CONFORMANCE=1 GOESM_GOROOT_TEST=/tmp/go/test \
+curl -sSL https://go.dev/dl/go1.27.5.linux-amd64.tar.gz | tar xz -C /tmp
+GOTOOLCHAIN=go1.27.5 GOESM_CONFORMANCE=1 GOESM_GOROOT_TEST=/tmp/go/test \
   go test ./test -run TestGoConformance -v
 ```
 

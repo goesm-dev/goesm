@@ -1855,7 +1855,10 @@ class Full {
       case Kind.Float64:
         if (num) {
           const lit = this.num(), f = Number(lit);
-          if (!Number.isFinite(f)) this.fail(t, c, start, lit); // ±Inf, as strconv.ParseFloat returns
+          if (!Number.isFinite(f)) {
+            this.fail(t, c, start, lit);
+            return cur;
+          }
           return f;
         }
         break;

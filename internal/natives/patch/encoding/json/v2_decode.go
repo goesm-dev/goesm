@@ -851,8 +851,9 @@ func (d *decodeState) convertNumber(s string) (any, error) {
 	}
 	f, err := strconv.ParseFloat(s, 64)
 	if err != nil {
-		// As json v2 does, an out of range number is stored as ±Inf.
-		return f, d.typeError("number "+s, reflect.TypeFor[float64](), d.readIndex(), nil)
+		// As json v2 does since Go 1.27.2, an out of range number is
+		// decoded as 0, not as the ±Inf that ParseFloat returns.
+		return 0.0, d.typeError("number "+s, reflect.TypeFor[float64](), d.readIndex(), nil)
 	}
 	return f, nil
 }
@@ -1012,10 +1013,12 @@ func (d *decodeState) literalStore(item []byte, v reflect.Value, fromQuoted bool
 			v.SetUint(n)
 
 		case reflect.Float32, reflect.Float64:
-			// As json v2 does, an out of range number is stored as ±Inf.
+			// As json v2 does since Go 1.27.2, an out of range number
+			// leaves v as it is.
 			n, err := strconv.ParseFloat(string(item), v.Type().Bits())
 			if err != nil {
 				d.saveError(d.typeError("number "+string(item), v.Type(), end, nil))
+				break
 			}
 			v.SetFloat(n)
 		}

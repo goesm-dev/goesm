@@ -106,6 +106,7 @@ v0.0.1-beta.9 以降に `main` に入った変更です。差分は [v0.0.1-beta
   - `chacha20poly1305` (`crypto/hpke` の ChaCha20-Poly1305、`crypto/tls`) が "invalid buffer overlap of output and input" で panic していました。vendor 版の `alias.AnyOverlap` が `reflect.Value.Pointer` のアドレスを比較するため、あらゆる slice の組が重なっていると判定されていました。`crypto/internal/fips140/alias` と同じく、backing array と offset を比較します。
 - 使われないパッケージ変数の初期化子が、ポインタを含まない変数をそのアドレスを通じて変えるとき (`add` が `*p` に書き込む `var _ = add(&total)`)、または配列をその slice を通じて変えるとき、初期化子を省かなくなりました。
 - 初期化式が待つ関数リテラルを渡す package 変数は、同じファイルのすぐ前の宣言がどこからも呼ばれない関数であっても、初期化を終えてからプログラムが先へ進むようになりました。これまでの goesm はそのリテラルを、実行されない前の関数の一部とみなし、await していませんでした (`testdata/programs/asyncflows/atinit`)。
+- `encoding/json` が Go 1.27.2 から 1.27.5 までの修正に従うようになりました。float の範囲に収まらない数値 `1e999` は、±Inf を格納するのではなく、field を元の値のまま残し、`any` では 0 になります。文字列型の map のキーは、型に `MarshalText` method があっても文字列そのものになります。`UnsupportedValueError` は、NaN や無限大の値を `Value` に持ちます (`testdata/programs/jsonlegacy`)。
 
 ### JS calling ABI
 
