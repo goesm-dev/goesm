@@ -60,11 +60,15 @@ func TestBundleSize(t *testing.T) {
 		// their async callers; 564 KB when reflection could get any value
 		// stored in an interface value, as the Transport is in a
 		// RoundTripper, with the certificates of its TLS configuration and
-		// their big.Ints, which fmt prints with a method.
-		{"./httpget", 480_000},
+		// their big.Ints, which fmt prints with a method; 425 KB with
+		// GODEBUG's bisect matcher and os.File, for the logger.
+		{"./httpget", 400_000},
 		// 553 KB with encoding/json, json v2 and jsontext, which the
 		// runtime's decoder does without.
 		{"./jsondecode", 45_000},
+		// 162 KB when log's standard logger and Fprintf(os.Stderr, ...)
+		// wrote through os.File, with internal/poll and syscall.
+		{"./logs", 130_000},
 		// 28 KB when the initializers of encoding/json, reflect and
 		// net/netip (unique.Make), internal/godebug and syscall (the
 		// host's fs) ran in a program that imports them through another
