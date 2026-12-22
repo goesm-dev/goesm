@@ -726,7 +726,7 @@ func (pe *pkgEmitter) emitVars(files []*ast.File) {
 		if v.Exported() {
 			pe.export(local, name)
 		}
-		if pure[v] || jsVars[v] != nil {
+		if pure[v] || jsVars[v] != nil && jsKept(v.Type()) {
 			continue
 		}
 		init := pe.zeroOf(v.Type(), tpScope{})

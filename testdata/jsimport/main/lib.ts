@@ -120,3 +120,14 @@ export function isoDates(ts: Date[], at: Record<string, Date | null>): string {
 export function restamp(s: { Time: Date; Name: string }): { Time: Date; Name: string } {
   return { Time: new Date(s.Time.getTime() + 1000), Name: s.Name + "!" };
 }
+
+let reads = 0;
+export const settings = {
+  get Name(): string {
+    reads++;
+    return "a";
+  },
+};
+export function settingsRead(): number {
+  return reads;
+}

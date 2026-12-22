@@ -149,8 +149,24 @@ var version string
 //goesm:import "./lib.ts" *
 var lib js.Value
 
+// Nothing uses these. Converting settings reads its properties, one of
+// which counts the reads.
+//
+//goesm:import "./lib.ts" settings
+var settings struct{ Name string }
+
+//goesm:import "./unused.ts" LABEL
+var label string
+
+//goesm:import "./unused.ts" panel
+var panel js.Value
+
+//goesm:import "./lib.ts" settingsRead
+func settingsRead() int
+
 func main() {
 	fmt.Println(greet("世界"))
+	fmt.Println("settings read", settingsRead())
 	fmt.Println(sum([]float64{1, 2, 3.5}))
 	fmt.Println(describe(&Item{Name: "ペン", Price: 120, Tags: []string{"文具", "青"}}))
 	for _, it := range makeItems(3) {

@@ -1,4 +1,5 @@
 こんにちは、世界さん
+settings read 1
 6.5
 ペン: 120 [文具,青]
 {Name:item0 Price:100 Tags:[]}
