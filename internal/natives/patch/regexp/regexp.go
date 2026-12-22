@@ -8,12 +8,14 @@
 // translated there matches with the engine's RegExp
 // (internal/lower/regexpjs.go). compile finds the pattern's translation
 // with jsPattern, whose body the lowering writes, and find runs the RegExp
-// (exec.go). The methods that find all matches in a string, or replace
-// them, are one call of the runtime each. The other patterns, a RuneReader
-// and leftmost-longest matching use Go's engine, which a program whose
-// every match runs a RegExp leaves out. The methods that read a RuneReader
-// call findReader (exec.go). replaceAll and matches convert a []byte to a
-// string once for all the searches they make.
+// (exec.go). translate does the same with a pattern made at run time, with
+// the translation itself in the place of onepass.go. The methods that find
+// all matches in a string, or replace them, are one call of the runtime
+// each. The other patterns, a RuneReader and leftmost-longest matching use
+// Go's engine, which a program whose every match runs a RegExp leaves out.
+// The methods that read a RuneReader call findReader (exec.go). replaceAll
+// and matches convert a []byte to a string once for all the searches they
+// make.
 package regexp
 
 import (
@@ -49,6 +51,8 @@ type Regexp struct {
 	longest bool // whether regexp prefers leftmost-longest match
 
 	js     *jsRegexp // the RegExp it matches with, or nil
+	jsMax  int       // the longest string it matches with js, 0 for any
+	late   bool      // whether it was translated at run time, without prefix
 	goRe   *Regexp   // expr compiled for Go's engine, once goEngine needs it
 	goLong *Regexp   // the same, leftmost-longest
 }
@@ -57,16 +61,69 @@ type Regexp struct {
 // runtime/src/natives.ts).
 type jsRegexp struct{}
 
-// compile uses the RegExp translated from expr if there is one.
-//
-//goesm:original compileGo
+// compile uses the RegExp translated from expr if there is one, at compile
+// time or, for a pattern not known then, now.
 func compile(expr string, mode syntax.Flags, longest bool) (*Regexp, error) {
 	if mode == syntax.Perl && !longest {
 		if e := jsPattern(expr); e != "" {
 			return compileJS(expr, e), nil
 		}
+		if latePatterns() {
+			if re, err := translate(expr); re != nil || err != nil {
+				return re, err
+			}
+		}
 	}
 	return compileGo(expr, mode, longest)
+}
+
+// latePatterns reports whether the program may compile a pattern not known
+// at compile time. The lowering writes its body.
+func latePatterns() bool { return true }
+
+// maxQuadratic is the length in bytes of the longest string that a pattern
+// made at run time matches with a RegExp if that can take quadratic time.
+// Such a pattern may come from a user, whom a program relies on Go's linear
+// time for. \d+x takes a RegExp about 10 ms on that many digits.
+const maxQuadratic = 4 << 10
+
+// translate returns the Regexp of expr matched with a RegExp, nil if Go's
+// engine must match it, or the error of expr. A program whose patterns are
+// all known at compile time leaves it out.
+func translate(expr string) (*Regexp, error) {
+	tree, err := syntax.Parse(expr, syntax.Perl)
+	if err != nil {
+		return nil, err
+	}
+	src, kind, linear, ok := rxTranslate(tree, 1000, 1<<15)
+	if !ok {
+		return nil, nil
+	}
+	names := tree.CapNames()
+	re := newRegexpJS(expr, newJS(src, kind, len(names)-1, strings.Join(names[1:], ",")), names)
+	re.late = true
+	if !linear {
+		re.jsMax = maxQuadratic
+	}
+	return re, nil
+}
+
+// LiteralPrefix returns a literal string that must begin any match
+// of the regular expression re. It returns the boolean true if the
+// literal string comprises the entire regular expression.
+func (re *Regexp) LiteralPrefix() (prefix string, complete bool) {
+	if re.js != nil && !re.late {
+		return re.prefix, re.prefixComplete
+	}
+	if re.late {
+		re = re.goEngine()
+	}
+	// Go takes the prefix of a pattern with the onepass engine from that.
+	if compileOnePass(re.prog) != nil {
+		prefix, complete, _ = onePassPrefix(re.prog)
+		return prefix, complete
+	}
+	return re.prog.Prefix()
 }
 
 // jsPattern returns the translation of the pattern expr (regexpEntry in
@@ -76,11 +133,50 @@ func jsPattern(expr string) string {
 	return ""
 }
 
+// compileGo compiles expr for Go's engines, as Go's compile does but without
+// the onepass engine. That one matches anchored patterns where the next
+// character always decides what to do. Nearly all of those match with a
+// RegExp, and the other engines match the rest, so it is not worth its size,
+// about that of the translation of patterns.
+func compileGo(expr string, mode syntax.Flags, longest bool) (*Regexp, error) {
+	tree, err := syntax.Parse(expr, mode)
+	if err != nil {
+		return nil, err
+	}
+	numSubexp, subexpNames := tree.MaxCap(), tree.CapNames()
+	tree = tree.Simplify()
+	prog, err := syntax.Compile(tree)
+	if err != nil {
+		return nil, err
+	}
+	re := &Regexp{
+		expr:           expr,
+		prog:           prog,
+		numSubexp:      numSubexp,
+		subexpNames:    subexpNames,
+		cond:           prog.StartCond(),
+		longest:        longest,
+		matchcap:       max(prog.NumCap, 2),
+		minInputLen:    minInputLen(tree),
+		maxBitStateLen: maxBitStateLen(prog),
+	}
+	re.prefix, re.prefixComplete = prog.Prefix()
+	if re.prefix != "" {
+		re.prefixBytes = []byte(re.prefix)
+		re.prefixRune, _ = utf8.DecodeRuneInString(re.prefix)
+	}
+	for matchSize[re.mpool] != 0 && matchSize[re.mpool] < len(prog.Inst) {
+		re.mpool++
+	}
+	return re, nil
+}
+
 // goEngine returns re compiled for Go's engine, for what a RegExp cannot
-// do: read a RuneReader only as far as the match needs, and match
-// leftmost-longest. The engines it returns are never changed afterwards, so
-// copies of re that share them, Longest or not, stay independent, also
-// while a search on one of them is waiting for its RuneReader.
+// do: read a RuneReader only as far as the match needs, match
+// leftmost-longest, and search a long string in linear time (jsMax). The
+// engines it returns are never changed afterwards, so copies of re that
+// share them, Longest or not, stay independent, also while a search on one
+// of them is waiting for its RuneReader.
 func (re *Regexp) goEngine() *Regexp {
 	p := &re.goRe
 	if re.longest {
@@ -114,15 +210,21 @@ func compileJS(expr, e string) *Regexp {
 	for i := 1; i <= nsub; i++ {
 		subexpNames[i], names, _ = strings.Cut(names, ",")
 	}
+	re := newRegexpJS(expr, js, subexpNames)
+	re.prefix, re.prefixComplete = prefix, complete == "1"
+	return re
+}
+
+// newRegexpJS returns the Regexp of expr with the groups of the names, that
+// matches with js.
+func newRegexpJS(expr string, js *jsRegexp, names []string) *Regexp {
 	return &Regexp{
-		expr:           expr,
-		prog:           &syntax.Prog{NumCap: 2 * (nsub + 1)},
-		numSubexp:      nsub,
-		subexpNames:    subexpNames,
-		prefix:         prefix,
-		prefixComplete: complete == "1",
-		matchcap:       2 * (nsub + 1),
-		js:             js,
+		expr:        expr,
+		prog:        &syntax.Prog{NumCap: 2 * len(names)},
+		numSubexp:   len(names) - 1,
+		subexpNames: names,
+		matchcap:    2 * len(names),
+		js:          js,
 	}
 }
 
@@ -142,7 +244,7 @@ func (re *Regexp) replaceAll(bsrc []byte, src string, nmatch int, repl func(dst 
 
 	// The RegExp matches a string, converted once.
 	fb, fs := bsrc, src
-	if re.js != nil && bsrc != nil {
+	if bsrc != nil && re.usesJS(endPos) {
 		fb, fs = nil, string(bsrc)
 	}
 
@@ -212,7 +314,7 @@ func (re *Regexp) matches(s string, b []byte, max, ncap int) iter.Seq[[]int] {
 		}
 		// The RegExp matches a string, converted once.
 		fb, fs := b, s
-		if re.js != nil && b != nil {
+		if b != nil && re.usesJS(end) {
 			fb, fs = nil, string(b)
 		}
 		var matches []int
@@ -262,13 +364,15 @@ func (re *Regexp) matches(s string, b []byte, max, ncap int) iter.Seq[[]int] {
 	}
 }
 
-// usesJS reports whether re matches a string with its RegExp.
-func (re *Regexp) usesJS() bool { return re.js != nil && !re.longest }
+// usesJS reports whether re matches a string of n bytes with its RegExp.
+func (re *Regexp) usesJS(n int) bool {
+	return re.js != nil && !re.longest && (re.jsMax == 0 || n <= re.jsMax)
+}
 
 // MatchString reports whether the string s
 // contains any match of the regular expression re.
 func (re *Regexp) MatchString(s string) bool {
-	if re.usesJS() {
+	if re.usesJS(len(s)) {
 		return matchJS(re.js, s)
 	}
 	return re.doMatch(nil, nil, s)
@@ -277,7 +381,7 @@ func (re *Regexp) MatchString(s string) bool {
 // Match reports whether the byte slice b
 // contains any match of the regular expression re.
 func (re *Regexp) Match(b []byte) bool {
-	if re.usesJS() {
+	if re.usesJS(len(b)) {
 		return matchJS(re.js, string(b))
 	}
 	return re.doMatch(nil, b, "")
@@ -291,7 +395,7 @@ func (re *Regexp) Match(b []byte) bool {
 //
 //goesm:original findStringSubmatchGo
 func (re *Regexp) FindStringSubmatch(s string) []string {
-	if re.usesJS() {
+	if re.usesJS(len(s)) {
 		return findJS(re.js, s)
 	}
 	return re.findStringSubmatchGo(s)
@@ -303,7 +407,7 @@ func (re *Regexp) FindStringSubmatch(s string) []string {
 //
 //goesm:original findAllStringGo
 func (re *Regexp) FindAllString(s string, n int) []string {
-	if re.usesJS() {
+	if re.usesJS(len(s)) {
 		return findAllJS(re.js, s, n)
 	}
 	return re.findAllStringGo(s, n)
@@ -315,7 +419,7 @@ func (re *Regexp) FindAllString(s string, n int) []string {
 //
 //goesm:original findAllStringIndexGo
 func (re *Regexp) FindAllStringIndex(s string, n int) [][]int {
-	if re.usesJS() {
+	if re.usesJS(len(s)) {
 		return findAllIndexJS(re.js, s, n, 2)
 	}
 	return re.findAllStringIndexGo(s, n)
@@ -330,7 +434,7 @@ func (re *Regexp) FindAllStringIndex(s string, n int) [][]int {
 //
 //goesm:original findAllStringSubmatchGo
 func (re *Regexp) FindAllStringSubmatch(s string, n int) [][]string {
-	if re.usesJS() {
+	if re.usesJS(len(s)) {
 		return findAllSubJS(re.js, s, n)
 	}
 	return re.findAllStringSubmatchGo(s, n)
@@ -345,7 +449,7 @@ func (re *Regexp) FindAllStringSubmatch(s string, n int) [][]string {
 //
 //goesm:original findAllStringSubmatchIndexGo
 func (re *Regexp) FindAllStringSubmatchIndex(s string, n int) [][]int {
-	if re.usesJS() {
+	if re.usesJS(len(s)) {
 		return findAllIndexJS(re.js, s, n, re.prog.NumCap)
 	}
 	return re.findAllStringSubmatchIndexGo(s, n)
@@ -356,7 +460,7 @@ func (re *Regexp) FindAllStringSubmatchIndex(s string, n int) [][]int {
 //
 //goesm:original splitGo
 func (re *Regexp) Split(s string, n int) []string {
-	if n < 0 && s != "" && re.usesJS() {
+	if n < 0 && s != "" && re.usesJS(len(s)) {
 		if r := splitJS(re.js, s); r != nil {
 			return r
 		}
@@ -370,7 +474,7 @@ func (re *Regexp) Split(s string, n int) []string {
 //
 //goesm:original replaceAllStringGo
 func (re *Regexp) ReplaceAllString(src, repl string) string {
-	if re.usesJS() {
+	if re.usesJS(len(src)) {
 		return replaceJS(re.js, src, repl, false)
 	}
 	return re.replaceAllStringGo(src, repl)
@@ -382,7 +486,7 @@ func (re *Regexp) ReplaceAllString(src, repl string) string {
 //
 //goesm:original replaceAllLiteralStringGo
 func (re *Regexp) ReplaceAllLiteralString(src, repl string) string {
-	if re.usesJS() {
+	if re.usesJS(len(src)) {
 		return replaceJS(re.js, src, repl, true)
 	}
 	return re.replaceAllLiteralStringGo(src, repl)
@@ -395,7 +499,7 @@ func (re *Regexp) ReplaceAllLiteralString(src, repl string) string {
 //
 //goesm:original replaceAllStringFuncGo
 func (re *Regexp) ReplaceAllStringFunc(src string, repl func(string) string) string {
-	if !re.usesJS() {
+	if !re.usesJS(len(src)) {
 		return re.replaceAllStringFuncGo(src, repl)
 	}
 	out, end := "", 0
@@ -414,7 +518,7 @@ func (re *Regexp) ReplaceAllStringFunc(src string, repl func(string) string) str
 //
 //goesm:original replaceAllGo
 func (re *Regexp) ReplaceAll(src, repl []byte) []byte {
-	if re.usesJS() {
+	if re.usesJS(len(src)) {
 		return bytesOf(replaceJS(re.js, string(src), string(repl), false))
 	}
 	return re.replaceAllGo(src, repl)
@@ -426,7 +530,7 @@ func (re *Regexp) ReplaceAll(src, repl []byte) []byte {
 //
 //goesm:original replaceAllLiteralGo
 func (re *Regexp) ReplaceAllLiteral(src, repl []byte) []byte {
-	if re.usesJS() {
+	if re.usesJS(len(src)) {
 		return bytesOf(replaceJS(re.js, string(src), string(repl), true))
 	}
 	return re.replaceAllLiteralGo(src, repl)

@@ -234,9 +234,11 @@ type Program struct {
 	unicodeClasses bool
 	// regexpPatterns are the jsPattern entries of the patterns the program
 	// compiles, and regexpGo is set when it may compile a pattern that is
-	// not among them (RegexpJS).
+	// not among them (RegexpJS), regexpLate when that pattern may not be
+	// known at compile time.
 	regexpPatterns map[string]string
 	regexpGo       bool
+	regexpLate     bool
 	// jsonV2 is set when the program has methods of json v2's own
 	// interfaces (JSONv2).
 	jsonV2     bool
