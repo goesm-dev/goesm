@@ -37,7 +37,7 @@ func TestRandomInts(t *testing.T) {
 		t.Run(fmt.Sprint(seed), func(t *testing.T) {
 			t.Parallel()
 			dir := t.TempDir()
-			prog := newIntProgram(seed, 60)
+			prog := newIntProgram(seed, 200)
 			for name, text := range map[string]string{"go.mod": "module ints\n\ngo 1.27\n", "main.go": prog.source()} {
 				if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0o644); err != nil {
 					t.Fatal(err)
