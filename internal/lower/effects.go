@@ -258,10 +258,11 @@ func (a *effAnalysis) model(fn *types.Func) *effNode {
 // effTop is a declared function or package-level initializer with the
 // function literals in it, which share its local variables.
 type effTop struct {
-	node     ast.Node
-	params   map[*types.Var]bool
-	assigned map[*types.Var]bool // parameters assigned to, or whose address is taken
-	nodes    []*effNode
+	node      ast.Node
+	params    map[*types.Var]bool
+	assigned  map[*types.Var]bool // variables assigned to
+	addressed map[*types.Var]bool // variables whose address is taken
+	nodes     []*effNode
 }
 
 type effAnalysis struct {
@@ -815,11 +816,8 @@ func (a *effAnalysis) findShared(info *types.Info, f *ast.File) {
 				a.assigned[v] = true
 			}
 		case *ast.SelectorExpr:
-			// x.M with a pointer receiver takes x's address.
-			if sel := info.Selections[n]; sel != nil && sel.Kind() == types.MethodVal {
-				if v := pkgVar(n.X); v != nil && !isPtr(v.Type()) && isPtr(sel.Obj().(*types.Func).Signature().Recv().Type()) {
-					a.assigned[v] = true
-				}
+			if v := pkgVar(n.X); v != nil && takesAddress(info, n) {
+				a.assigned[v] = true
 			}
 		}
 		return true
@@ -977,12 +975,12 @@ func (a *effAnalysis) nodeOf(body ast.Node, info *types.Info, params []*types.Va
 	}
 	t := a.tops[top]
 	if t == nil {
-		t = &effTop{node: top, params: map[*types.Var]bool{}, assigned: map[*types.Var]bool{}}
+		t = &effTop{node: top, params: map[*types.Var]bool{}, assigned: map[*types.Var]bool{}, addressed: map[*types.Var]bool{}}
 		a.tops[top] = t
-		assigned := func(e ast.Expr) {
+		mark := func(m map[*types.Var]bool, e ast.Expr) {
 			if id, ok := ast.Unparen(e).(*ast.Ident); ok {
 				if v, ok := info.Uses[id].(*types.Var); ok {
-					t.assigned[v] = true
+					m[v] = true
 				}
 			}
 		}
@@ -995,17 +993,21 @@ func (a *effAnalysis) nodeOf(body ast.Node, info *types.Info, params []*types.Va
 				fl = []*ast.FieldList{n.Type.Params}
 			case *ast.AssignStmt:
 				for _, l := range n.Lhs {
-					assigned(l)
+					mark(t.assigned, l)
 				}
 			case *ast.RangeStmt:
 				for _, l := range []ast.Expr{n.Key, n.Value} {
 					if l != nil {
-						assigned(l)
+						mark(t.assigned, l)
 					}
 				}
 			case *ast.UnaryExpr:
 				if n.Op == token.AND {
-					assigned(n.X)
+					mark(t.addressed, n.X)
+				}
+			case *ast.SelectorExpr:
+				if takesAddress(info, n) {
+					mark(t.addressed, n.X)
 				}
 			}
 			for _, l := range fl {
@@ -1097,6 +1099,9 @@ func (a *effAnalysis) funcOf(info *types.Info, top *effTop, locals map[*types.Va
 		case *types.Func:
 			c.fn = obj
 		case *types.Var:
+			if top.addressed[obj] {
+				return c // changed through its address, maybe
+			}
 			// A local variable only ever assigned one function literal.
 			if rhs := locals[obj]; len(rhs) == 1 && rhs[0] != nil {
 				if lit, ok := ast.Unparen(rhs[0]).(*ast.FuncLit); ok {
@@ -2059,6 +2064,13 @@ func embeddedPointer(t types.Type, index []int) bool {
 		}
 	}
 	return false
+}
+
+// takesAddress reports whether the method value or call e, x.M, takes x's
+// address: M has a pointer receiver and x is not a pointer.
+func takesAddress(info *types.Info, e *ast.SelectorExpr) bool {
+	sel := info.Selections[e]
+	return sel != nil && sel.Kind() == types.MethodVal && !isPtr(sel.Recv()) && isPtr(sel.Obj().(*types.Func).Signature().Recv().Type())
 }
 
 func isPtr(t types.Type) bool {

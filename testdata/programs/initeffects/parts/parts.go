@@ -72,7 +72,25 @@ func pick(b bool, f, g func()) bool {
 	f()
 	return true
 }
-func bump(it *item)   { it.n++ }
+func bump(it *item) { it.n++ }
+
+type hook func()
+
+func (h *hook) set(f func()) { *h = f }
+func (h hook) run()          { h() }
+
+func reset(h hook) bool {
+	h.set(func() { note("set through a method") })
+	h()
+	return true
+}
+func swap(f func()) bool {
+	p := &f
+	*p = func() { note("set through a pointer") }
+	f()
+	return true
+}
+
 func named()          { note("named") }
 func (it *item) hit() { it.n += 10 }
 
@@ -95,6 +113,17 @@ var _u9 = func() bool {
 var _u10 = call((func())(named))
 var _u11 = call(func() { call(func() { call(func() { note("nested") }) }) })
 var _u12 = call(func() { defer note("deferred") })
+
+var _ua = reset(func() {})
+var _ub = swap(func() {})
+var _uc = func() bool {
+	f := func() {}
+	p := &f
+	*p = func() { note("set a local through a pointer") }
+	f()
+	return true
+}()
+var _ud = func() bool { hook(func() { note("method of a function") }).run(); return true }()
 
 // Iterators.
 

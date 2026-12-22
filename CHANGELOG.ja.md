@@ -15,7 +15,7 @@ v0.0.1-beta.9 以降に `main` に入った変更です。差分は [v0.0.1-beta
   - 渡された関数値を呼ぶ関数は、関数リテラルか宣言された関数を渡すとき、未知の副作用ではなくその関数の副作用を持ちます。`strings.ToUpper`、`strings.Fields`、`strings.Map`、`slices.SortFunc` と、プログラム自身の関数が当てはまります。
   - `time.FixedZone`、各部分から作る時刻と解析した時刻、`log.New`、`slices.Concat`、`slices.Clone`、`maps.Clone`、`maps.Keys` などに対する `slices.Sorted` と `slices.Collect`、method を持たない値の `fmt.Sprintf` と `fmt.Errorf`、`url.Parse`、`netip` の解析関数、数値を書式化する native は、結果のほかに効果を持ちません。複合リテラルで宣言し、代入しないパッケージ変数への append は、コピーを作ります。
   - `crypto/internal/fips140/check` は、`GODEBUG` が FIPS 140 モードを求めているかを runtime に尋ねます。これまでは crypto のパッケージを import するすべてのプログラムに、`internal/godebug` が bisect の処理とともに残っていました。
-- `//goesm:import` で JavaScript から import するパッケージ変数は pure な式で宣言します。使われなければ、バンドラーは変数を import 元のモジュールとともに省きます。
+- `//goesm:import` で JavaScript から import するパッケージ変数は pure な式で宣言します。使われなければ、バンドラーはその変数を省きます。import 元のモジュールも、それ自身に副作用がなければ省きます。
 - 定数のためだけに `net/http` を import するプログラム (switch の中の `http.StatusNotFound`) は minify 後 390 KB から 111 KB (gzip で 114 KB から 35 KB、`TestBundleSize/httpstatus`) に、`http.Get` を呼ぶプログラムは 603 KB から 562 KB (`httpget`) になりました。net/http を import すると、パッケージの初期化の解析が副作用とみなす初期化子が実行され、fmt、math/big、サーバー、X.509、GODEBUG の表がこのようなプログラムすべてに残っていました:
   - `//go:linkname` の提供側は、到達できるコードがそれを引き込む関数を呼ぶときだけ残し、そのシンボルを登録します。net/http は net/textproto の `readMIMEHeader` を引き込み、MIME のパーサーが fmt とともに残っていました。
   - net/http のサーバーは、リクエストを処理する関数を `init` 関数ではなくパッケージ変数の初期化子で runtime に渡します。その変数は `ListenAndServe` が読みます。エントリーのパッケージに `Handler` を返すエクスポートされた関数があるプログラムでは、export のラッパーがその `Handler` から fetch ハンドラーを作るので、初期化子を必ず実行します。
