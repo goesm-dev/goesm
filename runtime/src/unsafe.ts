@@ -450,13 +450,18 @@ export function ptrAt(p: any, t: Type): any {
   if (!(p instanceof Addr)) {
     if (isAggregateObject(p)) {
       if (isAggregate(t) && layoutMatches(p, t)) return p;
-    } else if (t.kind !== Kind.Slice || fieldPtrTarget(p) === undefined) {
+    } else if (t.kind !== Kind.Slice) {
       return p; // a pointer to a variable: as is
+    } else {
+      const s = sliceTypes.get(p);
+      if (s !== undefined) return wrapsPointers(t, s) ? wrappedSlicePtr(p, t.elem!) : p;
+      if (fieldPtrTarget(p) === undefined) return p;
     }
   }
   const isAddr = p instanceof Addr;
   if (isAddr && p.t === t) return p.p;
-  const at = locate(p)!;
+  const at = locate(p);
+  if (at === undefined) return p;
   const r = resolve(at.base, at.off, t, p);
   if (isAddr && typeof r === "object" && r !== null) {
     p.t = t;
@@ -497,6 +502,8 @@ function resolve(base: any, off: number, t: Type, orig: any): any {
     }
     if (sub !== 0 || isAggregate(t)) break;
     const fp = fieldPtr(base, slot.prop);
+    const s = slot.type.kind === Kind.Pointer ? slot.type.elem! : undefined;
+    if (t.kind === Kind.UnsafePointer && s?.kind === Kind.Slice && pointerShaped(s.elem!)) return noteSlices(fp, s);
     return wrapsPointers(t, slot.type) ? wrappedSlicePtr(fp, t.elem!) : fp;
   }
   if (!(orig instanceof Addr)) return orig; // an aggregate read as another type: unchanged
@@ -513,9 +520,30 @@ function wrapsPointers(t: Type, field: Type): boolean {
   return w.length === 1 && pointerShaped(w[0].type) && pointerShaped(field.elem!);
 }
 
+// The types of the slices of pointers that unsafe.Pointers loaded from or
+// stored to a field of type *[]*T point to. The variable itself does not tell
+// (it may be nil), and protobuf reads it as a []pointer too (the lists of the
+// opaque API).
+const sliceTypes = new WeakMap<object, Type>();
+
+// noteSlices has the pointer fp to a field of type *[]*T, which is read as a
+// *unsafe.Pointer, note s = []*T for what is loaded and stored through it.
+function noteSlices(fp: { v: any }, s: Type): any {
+  if (Object.hasOwn(fp, "v")) return fp;
+  const v = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(fp), "v")!;
+  const note = (p: any): any => {
+    if (p !== null && typeof p === "object") sliceTypes.set(p, s);
+    return p;
+  };
+  return Object.defineProperty(fp, "v", {
+    get(this: any) { return note(v.get!.call(this)); },
+    set(this: any, p: any) { v.set!.call(this, note(p)); },
+  });
+}
+
 const wrappedArrays = new WeakMap<any[], any[]>();
 const unwrapped = new WeakMap<any[], any[]>();
-const wrappedPtrs = new WeakMap<object, Map<Type, any>>();
+const wrappedPtrs = new WeakMap<object, Map<Type, WrappedSlicePtr>>();
 
 // index returns the array index k names, or -1.
 function index(k: string | symbol): number {
@@ -555,7 +583,29 @@ function slotViews(w: Type): new (t: any[], i: number) => any {
   return C!;
 }
 
-function wrappedSlicePtr(fp: { v: any }, w: Type): any {
+// A WrappedSlicePtr is the pointer fp to a []*T as a pointer to a slice of
+// the structs w.
+class WrappedSlicePtr {
+  readonly fp: { v: any };
+  private readonly load: () => any;
+  private readonly store: (s: Slice<any> | null) => void;
+  constructor(fp: { v: any }, load: () => any, store: (s: Slice<any> | null) => void) {
+    this.fp = fp;
+    this.load = load;
+    this.store = store;
+  }
+  get v(): any { return this.load(); }
+  set v(s: Slice<any> | null) { this.store(s); }
+}
+
+// unwrapPtr is unsafe.Pointer(p) of a pointer that may be a WrappedSlicePtr:
+// unsafe.Pointers have the pointer to the []*T, so that one address is one
+// object, which map keys, uintptrs and interfaces need.
+export function unwrapPtr(p: any): any {
+  return p instanceof WrappedSlicePtr ? p.fp : p;
+}
+
+function wrappedSlicePtr(fp: { v: any }, w: Type): WrappedSlicePtr {
   let m = wrappedPtrs.get(fp);
   if (m === undefined) wrappedPtrs.set(fp, (m = new Map()));
   let r = m.get(w);
@@ -582,12 +632,13 @@ function wrappedSlicePtr(fp: { v: any }, w: Type): any {
     }
     return v;
   };
-  r = {
-    get v(): any {
+  r = new WrappedSlicePtr(
+    fp,
+    () => {
       const s: Slice<any> | null = fp.v;
       return s === null ? null : new Slice(wrapArray(s.$array), s.$offset, s.$length, s.$capacity);
     },
-    set v(s: Slice<any> | null) {
+    (s: Slice<any> | null) => {
       if (s === null) {
         fp.v = null;
         return;
@@ -604,7 +655,7 @@ function wrappedSlicePtr(fp: { v: any }, w: Type): any {
       }
       fp.v = new Slice(a, s.$offset, s.$length, s.$capacity);
     },
-  };
+  );
   m.set(w, r);
   return r;
 }

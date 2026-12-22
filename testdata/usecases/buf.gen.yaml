@@ -2,7 +2,9 @@ version: v2
 plugins:
   - local: protoc-gen-go
     out: gen
-    opt: paths=source_relative
+    opt:
+      - paths=source_relative
+      - apilevelMopaque/v1/opaque.proto=API_OPAQUE
   - local: protoc-gen-connect-go
     out: gen
     opt: paths=source_relative
