@@ -10,6 +10,7 @@ v0.0.1-beta.9 以降に `main` に入った変更です。差分は [v0.0.1-beta
 
 ### バンドルサイズ
 
+- protobuf のメッセージを使うプログラムは、protobuf のランタイムのうち、自分のメッセージが使う部分だけを持つようになりました。1 つの Connect サービスのクライアントは minify 後 1.51 MB から 1.29 MB (gzip で 365 KB から 330 KB、`TestUseCaseWebClient`)、1 つの Connect サービスを動かす Worker は 1.44 MB から 1.21 MB (349 KB から 314 KB、`TestUseCaseWorker`)、メッセージをデコードしてエンコードするプログラムは 780 KB から 542 KB (173 KB から 133 KB、`compare/protomsg`) になります。ランタイムはメッセージの種類を reflection で見分けるので、どのプログラムも、最初の protobuf API のメッセージとその descriptor を導くコード、opaque API、遅延してデコードする field、extension、`dynamicpb` のような別の実装のメッセージ、18 種類の kind の field (単独、optional、リスト、map、extension のそれぞれ) のコードを持っていました。goesm はこれらをプログラムの型と struct tag から探し、使っていないものを除きます (`internal/lower/protouse.go`)。
 - 標準エラー出力に書くだけのプログラムが、`internal/poll`、`syscall` のファイル、そのエラー文を伴う `os.File` を残さなくなりました。`http.Get` は minify 後 408 KB から 372 KB (gzip で 117.0 KB から 106.9 KB、`TestBundleSize/httpget`)、1 つの Connect サービスのクライアントは 1.54 MB から 1.50 MB (370 KB から 357 KB)、`log.Printf` と `fmt.Fprintf(os.Stderr, ...)` でログを書くパッケージは 162 KB から 119 KB (48.6 KB から 35.9 KB、`TestBundleSize/logs`) になります。
   - `log` パッケージの標準の logger は、`fmt.Println` が標準出力に書くのと同じく、ホストの標準エラー出力に直接書きます。`log.Writer()` は今までどおり `os.Stderr` を返します。`net/http` もこの logger でログを書きます。
   - `os.Stdout` と `os.Stderr` への `fmt.Fprint`、`Fprintln`、`Fprintf` を、`Print`、`Println`、`Printf` と同じ形に変換します。以前からそうする意図のコードはありましたが、比べる名前を誤っていたため、変換されていませんでした。
