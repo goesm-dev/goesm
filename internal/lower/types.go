@@ -220,7 +220,7 @@ func (pe *pkgEmitter) typeDesc(t types.Type, tp tpScope) string {
 // other types, which a run rarely looks into: such a constant is a function
 // that makes the descriptor, const $t1 = () => $rt.funcOf([], [], false),
 // and is called where it occurs. A constant that other code uses holds the
-// descriptor. Which one it is is known at the end of the package, so until
+// descriptor, as does that of a struct type. Which one it is is known at the end of the package, so until
 // lazyTypes a markType follows each use in the first kind of place, and the
 // expression in the definition is between markDef and markDefEnd.
 const (
@@ -305,6 +305,11 @@ func (pe *pkgEmitter) typeConst(t types.Type) string {
 	expr := pe.buildDesc(t, tp)
 	name := pe.fresh("t")
 	pe.typeConsts.Set(t, name)
+	if _, ok := t.(*types.Struct); ok {
+		// The runtime finds the type of an object by its class, for unsafe
+		// pointers, also if nothing looked into a type that contains it.
+		pe.eagerTypes[name] = true
+	}
 	if !promotedMethods(t) {
 		pe.consts.ln("const %s = %c%s%c;", name, markDef, expr, markDefEnd)
 		return name
