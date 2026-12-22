@@ -54,7 +54,7 @@ type modCache struct {
 const cacheVersion = "goesm module cache 2"
 
 // lowerEnv are the environment variables that change the lowering.
-var lowerEnv = []string{"GOESM_SPLIT64"}
+var lowerEnv = []string{"GOESM_SPLIT64", "GOESM_INT32"}
 
 const (
 	trimInterval = 24 * time.Hour

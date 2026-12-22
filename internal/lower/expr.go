@@ -147,6 +147,9 @@ func (fe *funcEmitter) ident(e *ast.Ident) string {
 		if fe.isSplit(obj) {
 			return fe.splitRead(obj)
 		}
+		if fe.isInt32(obj) {
+			return "(" + fe.nameOf(obj) + " >>> 0)"
+		}
 		if names := fe.fieldLocals[obj]; names != nil { // see scalarRangeVars
 			args := make([]string, len(names))
 			for i, n := range names {
@@ -1362,6 +1365,9 @@ func (fe *funcEmitter) binary(e *ast.BinaryExpr) string {
 		if s, ok := fe.elemAddrEq(e.X, e.Y); ok {
 			return s
 		}
+		if s, ok := fe.lowEqual(e.X, e.Y); ok {
+			return s
+		}
 		return fe.eqExpr(fe.expr(e.X), xt, fe.expr(e.Y), yt)
 	case token.NEQ:
 		if s, ok := fe.bytesEq(e.X, e.Y); ok {
@@ -1370,9 +1376,18 @@ func (fe *funcEmitter) binary(e *ast.BinaryExpr) string {
 		if s, ok := fe.elemAddrEq(e.X, e.Y); ok {
 			return "!" + s
 		}
+		if s, ok := fe.lowEqual(e.X, e.Y); ok {
+			return "!" + s
+		}
 		return "!" + "(" + fe.eqExpr(fe.expr(e.X), xt, fe.expr(e.Y), yt) + ")"
 	case token.LSS, token.LEQ, token.GTR, token.GEQ:
 		return "(" + fe.cmpOperand(e.X) + " " + e.Op.String() + " " + fe.cmpOperand(e.Y) + ")"
+	}
+	if l, ok := fe.lowBinary(e); ok {
+		ii, _ := smallInt(fe.info.TypeOf(e))
+		return fe.mark(e) + l.exact(ii)
+	}
+	switch e.Op {
 	case token.SHL, token.SHR:
 		return fe.mark(e) + fe.shift(e.Op, fe.expr(e.X), fe.shiftCount(e.Y), fe.info.TypeOf(e))
 	}
@@ -1499,6 +1514,10 @@ func (fe *funcEmitter) unary(e *ast.UnaryExpr) string {
 		return s
 	}
 	t := fe.info.TypeOf(e)
+	if l, ok := fe.lowUnary(e); ok {
+		ii, _ := smallInt(t)
+		return l.exact(ii)
+	}
 	switch e.Op {
 	case token.AND:
 		return fe.addrOf(e.X)
@@ -1586,6 +1605,9 @@ func (fe *funcEmitter) call(e *ast.CallExpr) string {
 	}
 	if s, ok := fe.jsValueCall(e); ok {
 		return s
+	}
+	if l, ok := fe.lowRotate(e); ok {
+		return fe.mark(e) + l.exact(intInfo{bits: 32})
 	}
 	sig := under(fe.info.TypeOf(e.Fun)).(*types.Signature)
 	args := fe.args(e, sig)
@@ -2104,6 +2126,10 @@ func (fe *funcEmitter) conversion(e *ast.CallExpr, to types.Type) string {
 	}
 	if s, ok := fe.splitExpr(e); ok {
 		return s
+	}
+	if l, ok := fe.lowConversion(e); ok {
+		ii, _ := smallInt(to)
+		return l.exact(ii)
 	}
 	if isUnsafePointer(under(to)) {
 		if p, d, ok := fe.pointerArith(arg); ok {
