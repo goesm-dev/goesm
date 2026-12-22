@@ -1482,9 +1482,12 @@ func (b *effBody) class(e ast.Expr) effTarget {
 		return b.class(e.X)
 	case *ast.UnaryExpr:
 		if e.Op == token.AND {
-			return b.class(e.X)
+			return b.addrClass(e.X)
 		}
 	case *ast.SliceExpr:
+		if _, ok := under(info.TypeOf(e.X)).(*types.Array); ok {
+			return b.addrClass(e.X) // the slice shares the array
+		}
 		return b.class(e.X)
 	case *ast.TypeAssertExpr:
 		return b.class(e.X)
@@ -1533,6 +1536,16 @@ func (b *effBody) class(e ast.Expr) effTarget {
 		return b.resultClass(e)
 	}
 	return effUnknownT
+}
+
+// addrClass is the class of what &x reaches: the variable x is in, which a
+// write through the pointer writes, and what x's value reaches.
+func (b *effBody) addrClass(x ast.Expr) effTarget {
+	l := b.loc(x)
+	if l.class == effLocal {
+		l = effFreshT
+	}
+	return l.join(b.class(x))
 }
 
 // resultClass is the class of what the results of call reach.
@@ -1722,12 +1735,7 @@ func (b *effBody) args(call *ast.CallExpr, c effFunc) []effTarget {
 func (b *effBody) recvClass(x ast.Expr, sel *types.Selection, fn *types.Func) effTarget {
 	if _, ptrRecv := types.Unalias(fn.Signature().Recv().Type()).(*types.Pointer); ptrRecv {
 		if _, ptrX := under(b.info.TypeOf(x)).(*types.Pointer); !ptrX && (len(sel.Index()) == 1 || !embeddedPointer(b.info.TypeOf(x), sel.Index())) {
-			// &x: a write through the receiver writes x.
-			l := b.loc(x)
-			if l.class == effLocal {
-				return b.class(x).join(effFreshT)
-			}
-			return l
+			return b.addrClass(x)
 		}
 	}
 	return b.class(x)

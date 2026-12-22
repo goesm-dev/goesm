@@ -206,3 +206,49 @@ var _u29 = func() bool { l := log.New(&Log, "log: ", 0); l.Print("written"); ret
 var _u30 = func() bool { once.Do(func() { Once++ }); once.Do(func() { Once++ }); return true }()
 var _u31 = func() bool { *Zone = *time.FixedZone("Test", 3600); return true }()
 var _u32 = func() bool { time.Local = time.FixedZone("Here", 7200); return true }()
+
+// Addresses of variables without pointers in them, and of ones that share
+// memory with others.
+
+var (
+	Total = 5
+	Size  = struct{ w, h int }{1, 2}
+	Grid  = [4]int{1, 2, 3, 4}
+	Start = time.Unix(100, 0).UTC()
+	first = holder{it: items[0]}
+	last  = holder{it: items[2]}
+)
+
+type holder struct {
+	it *item
+	n  int
+}
+
+func (h *holder) hit() bool  { h.it.n += 10000; return true }
+func add(p *int) bool        { *p += 10; return true }
+func fill(s []int) bool      { s[0] = 7; return true }
+func zero(t *time.Time) bool { *t = time.Time{}; return true }
+func hold(h *holder) bool    { h.it.n += 20000; return true }
+func through(p **item) bool  { (*p).n += 40000; return true }
+func locals(n int, a [2]int) bool {
+	p, q := &n, a[:]
+	*p, q[0] = 1, 1
+	return true
+}
+
+func total() *int { return &Total }
+func grid() []int { return Grid[3:] }
+
+var _u33 = add(&Total)
+var _u34 = add(&Size.h)
+var _u35 = add(&Grid[1])
+var _u36 = fill(Grid[2:])
+var _u37 = zero(&Start)
+var _u38 = first.hit()
+var _u39 = hold(&first)
+var _u40 = through(&last.it)
+var _u41 = func() bool { p := &Total; *p *= 2; return true }()
+var _u42 = func() bool { it := items[1]; p := &it; (*p).n += 10000; return true }()
+var _u43 = locals(1, [2]int{})
+var _u44 = func() bool { *total() += 1000; grid()[0] = 8; return true }()
+var _u45 = func() bool { var v any = &Total; *v.(*int) += 2000; return true }()
