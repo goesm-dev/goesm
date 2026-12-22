@@ -2,8 +2,8 @@
 // with a blocking method keeps the code that cannot reach it synchronous:
 // crypto/rand.Read and json.Encoder.Encode next to an io.Reader whose Read
 // waits, calls of other func(string) string values next to a blocking one,
-// and os.Getenv (whose environment copy is a sync.OnceFunc) next to a
-// blocking func().
+// os.Getenv (whose environment copy is a sync.OnceFunc) next to a blocking
+// func(), and walk.Each next to a call that never runs.
 package main
 
 import (
@@ -15,6 +15,8 @@ import (
 	"os"
 	"strings"
 	"sync"
+
+	"programs/asyncprecise/walk"
 )
 
 // chanReader's Read waits for the next chunk.
@@ -115,6 +117,13 @@ func pooled(s string) string {
 	return b.String()
 }
 
+// lengths passes walk.Each a function that it takes from a map.
+func lengths(words []string) (n int) {
+	visit := map[string]func(string){"length": func(w string) { n += len(w) }}
+	walk.Each(words, visit["length"])
+	return n
+}
+
 func main() {
 	c := make(chan []byte)
 	go func() {
@@ -137,4 +146,5 @@ func main() {
 	setup()
 	fmt.Println(once() == once())
 	fmt.Println(pooled("pooled"))
+	fmt.Println(lengths([]string{"one", "three"}))
 }

@@ -8,6 +8,8 @@ import (
 	"io"
 	"strings"
 	"sync"
+
+	"programs/asyncflows/atinit"
 )
 
 // slowReader's Read waits for the next chunk.
@@ -376,4 +378,5 @@ func main() {
 	fmt.Println(viaTaggedStruct())
 	fmt.Println(viaNestedTags())
 	fmt.Println(viaRangeParam())
+	fmt.Println(atinit.Known, atinit.Unknown, atinit.Late)
 }
