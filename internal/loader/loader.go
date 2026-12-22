@@ -12,6 +12,7 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"go/types"
 	"go/version"
 	"os"
 	"os/exec"
@@ -285,8 +286,8 @@ func goEnv(dir string) (goroot, modcache string) {
 // others become empty files (only their package clause is kept).
 //
 // A file of a module in the module cache gets the natives patch of its
-// package and file name too, when internal/natives has one and the file
-// still declares everything the patch replaces (see modulePatch).
+// package and file name too, when internal/natives has one that fits the
+// file (see modulePatch).
 //
 // mem holds the part of an overlay the go command does not accept (see
 // splitOverlay), whose files the parser reads from memory. sums gets what
@@ -316,7 +317,7 @@ func replacingParser(goroot, modcache string, mem *memOverlay, sums *fileSums) f
 				return patch(fset, f, names, importPath, filepath.Base(filename))
 			}
 			if modPath, ok := moduleImportPath(modcache, pkgDir); importPath == "" && ok {
-				return modulePatch(fset, f, modPath, filepath.Base(filename))
+				return modulePatch(fset, f, modPath, filename)
 			}
 			return f, nil
 		}
@@ -371,37 +372,122 @@ func moduleImportPath(modcache, dir string) (string, bool) {
 	return b.String(), true
 }
 
-// modulePatch applies the natives patch of file base of package importPath,
-// a package of a module, to f. Unlike a standard library package, whose
-// source is that of the Go version goesm supports, a module comes in many
-// versions, so the patch is applied only when f declares every function,
-// type, variable and constant the patch replaces, and replaces only those of
-// f; any other version keeps its own source.
-func modulePatch(fset *token.FileSet, f *ast.File, importPath, base string) (*ast.File, error) {
-	p, ok := natives.Patch(importPath, base)
-	if !ok {
+// modulePatch applies the natives patch of the file filename of package
+// importPath, a package of a module, to its syntax f. Unlike a standard
+// library package, whose source is that of the Go version goesm supports, a
+// module comes in many versions, so the package's patches are applied only
+// when each of them fits its file (patchFits), and all of them or none, since
+// one may use what another adds. Any other version keeps its own source.
+func modulePatch(fset *token.FileSet, f *ast.File, importPath, filename string) (*ast.File, error) {
+	base := filepath.Base(filename)
+	names := map[string]bool{}
+	patches := 0
+	for _, pf := range natives.PatchedFiles() {
+		if pf[0] != importPath {
+			continue
+		}
+		patches++
+		p, _ := natives.Patch(importPath, pf[1])
+		ps, err := parser.ParseFile(token.NewFileSet(), p.Name, p.Src, parser.SkipObjectResolution|parser.ParseComments)
+		if err != nil {
+			return nil, err
+		}
+		of := f
+		if pf[1] != base {
+			of, err = parser.ParseFile(token.NewFileSet(), filepath.Join(filepath.Dir(filename), pf[1]), nil, parser.SkipObjectResolution)
+			if err != nil {
+				return f, nil // a version without the file
+			}
+		}
+		if !patchFits(ps, of) {
+			return f, nil
+		}
+		if pf[1] == base {
+			for _, d := range ps.Decls {
+				for _, n := range natives.DeclNames(d) {
+					names[n] = true
+				}
+			}
+		}
+	}
+	if patches == 0 || len(names) == 0 {
 		return f, nil
 	}
-	pf, err := parser.ParseFile(token.NewFileSet(), p.Name, p.Src, parser.SkipObjectResolution)
-	if err != nil {
-		return nil, err
-	}
-	has := map[string]bool{}
+	return patch(fset, f, names, importPath, base)
+}
+
+// patchFits reports whether the module patch ps fits the file f: f declares
+// everything ps replaces, functions with the same parameter and result
+// types, and has the identifiers that a comment
+// "//goesm:requires name name..." of ps lists, for what the patch relies on
+// besides. Declarations of ps whose names start with goesm (or Goesm) are
+// additions, not replacements.
+func patchFits(ps, f *ast.File) bool {
+	has := map[string]ast.Decl{}
 	for _, d := range f.Decls {
 		for _, n := range natives.DeclNames(d) {
-			has[n] = true
+			has[n] = d
 		}
 	}
-	names := map[string]bool{}
-	for _, d := range pf.Decls {
+	for _, d := range ps.Decls {
 		for _, n := range natives.DeclNames(d) {
-			if !has[n] {
-				return f, nil
+			if natives.Added(n) {
+				continue
 			}
-			names[n] = true
+			o, ok := has[n]
+			if !ok {
+				return false
+			}
+			pd, ok := d.(*ast.FuncDecl)
+			if !ok {
+				continue
+			}
+			if od, ok := o.(*ast.FuncDecl); !ok || signature(pd.Type) != signature(od.Type) {
+				return false
+			}
 		}
 	}
-	return patch(fset, f, names, importPath, base)
+	idents := map[string]bool{}
+	for _, g := range ps.Comments {
+		for _, c := range g.List {
+			names, ok := strings.CutPrefix(c.Text, "//goesm:requires ")
+			if !ok {
+				continue
+			}
+			if len(idents) == 0 {
+				ast.Inspect(f, func(n ast.Node) bool {
+					if id, ok := n.(*ast.Ident); ok {
+						idents[id.Name] = true
+					}
+					return true
+				})
+			}
+			for _, n := range strings.Fields(names) {
+				if !idents[n] {
+					return false
+				}
+			}
+		}
+	}
+	return true
+}
+
+// signature returns the parameter and result types of a function as they
+// are written, without the names.
+func signature(t *ast.FuncType) string {
+	var b strings.Builder
+	for _, l := range []*ast.FieldList{t.Params, t.Results} {
+		b.WriteByte('(')
+		if l != nil {
+			for _, f := range l.List {
+				for range max(1, len(f.Names)) {
+					b.WriteString(types.ExprString(f.Type) + ",")
+				}
+			}
+		}
+		b.WriteByte(')')
+	}
+	return b.String()
 }
 
 // patch applies the natives patches of package importPath to its file f

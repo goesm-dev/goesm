@@ -25,12 +25,13 @@ import {
   alignOf, arrayElemRef, arrayOf, bytesToString, c64, chanCap, chanOf, close, encodeRune, equal, fieldRef, canonical,
   funcOf, icall, makeChan, makeMap, mapClear, mapDelete, mapLookup, mapOf, mapRange, mapSet, methodKey,
   newPtr, plainPanic, ptrTo, runesToString, select, slice, sliceArray, sliceClear, sliceData,
-  sliceElemRef, sliceLit, sliceToArrayPtr, sliceOf, stringToBytes, stringToRunes, getG, setGLSPropagate, ptrAt, topString,
+  arrayCap, sliceElemRef, sliceLit, sliceToArrayPtr, sliceOf, stringToBytes, stringToRunes, getG, setGLSPropagate, ptrAt, topString,
   goThrown, typeArgsName, $R, tuple, untuple, jsNull, toRef, fromRef, isASCII, noteASCII, setHTTPServer, hostListen, hostBuiltin, decodeRuneAt,
 } from "./index.ts";
 import type { S } from "./index.ts";
 import { fmtFixed, fmtShortest, formatFloat64, mayTie, parseFloat64, roundToEven, sprintf, tieScale } from "./fmt.ts";
 import { jsonMarshal, jsonSyntax, jsonUnmarshal, registerJSONErrors, registerTypeOf } from "./json.ts";
+import { addEnumValue, addField, endPlan, newEnum, newPlan, protoMarshal, protoUnmarshal } from "./protojson.ts";
 
 // ---- runtime ----
 
@@ -533,6 +534,15 @@ export function native$encoding$json$fastUnmarshal(data: S<number>, v: Iface | n
 export function native$encoding$json$syntaxError(data: S<number>): [string, number] {
   return jsonSyntax(bytesToString(data)) ?? ["", 0];
 }
+// protojson's Marshal and Unmarshal (see the patches of
+// google.golang.org/protobuf/encoding/protojson and protojson.ts).
+export const native$google$golang$org$protobuf$encoding$protojson$goesmMarshal = protoMarshal;
+export const native$google$golang$org$protobuf$encoding$protojson$goesmUnmarshal = protoUnmarshal;
+export const native$google$golang$org$protobuf$encoding$protojson$goesmNewPlan = newPlan;
+export const native$google$golang$org$protobuf$encoding$protojson$goesmAddField = addField;
+export const native$google$golang$org$protobuf$encoding$protojson$goesmEndPlan = endPlan;
+export const native$google$golang$org$protobuf$encoding$protojson$goesmNewEnum = newEnum;
+export const native$google$golang$org$protobuf$encoding$protojson$goesmAddEnumValue = addEnumValue;
 export function native$encoding$json$registerErrors(
   syntax: (msg: string, off: bigint) => Iface,
   type: (value: string, ptr: Iface, off: bigint, struct: string, field: string) => Iface,
@@ -1712,7 +1722,7 @@ export function native$reflect$convertValue(dst: Type, src: Type, x: any): any {
   if (dk === Kind.Pointer && sk === Kind.Slice) {
     if (x === null) return null;
     if (x.$array instanceof Uint8Array && x.$length >= dst.elem!.len) return sliceToArrayPtr(x, dst.elem!.len);
-    if (x.$offset === 0 && x.$array.length === dst.elem!.len) return x.$array;
+    if (x.$offset === 0 && arrayCap(x.$array) === dst.elem!.len) return x.$array;
     plainPanic("reflect: converting a slice to an array pointer that does not share its whole backing array is not supported by goesm");
   }
   return copy(src, x);

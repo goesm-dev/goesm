@@ -8,7 +8,7 @@ import (
 )
 
 // scalarRangeVars finds the struct-typed value variables of range loops in a
-// function body that are only read field by field:
+// function body whose fields the loop can hold in locals:
 //
 //	for _, d := range deps { if d.src.version() != d.version { ... } }
 //
@@ -20,8 +20,14 @@ import (
 // Every use of the variable must select a field of its own (not one promoted
 // from an embedded struct) whose type is not an aggregate or a type
 // parameter, and must not assign it, take its address, or call a pointer
-// method on it.
-func scalarRangeVars(info *types.Info, body *ast.BlockStmt) map[*types.Var][]int {
+// method on it. A use of the whole value where Go copies it (wholeUse), as in
+//
+//	for _, d := range deps { if d.used { out = append(out, d) } }
+//
+// makes a struct of the locals, if there are few of them: only the elements
+// that the body keeps are copied.
+func (pe *pkgEmitter) scalarRangeVars(body *ast.BlockStmt) map[*types.Var][]int {
+	info := pe.info
 	if body == nil {
 		return nil
 	}
@@ -59,6 +65,8 @@ func scalarRangeVars(info *types.Info, body *ast.BlockStmt) map[*types.Var][]int
 	}
 	fields := map[*types.Var][]int{}
 	bad := map[*types.Var]bool{}
+	whole := map[*types.Var]bool{}
+	passed := map[*types.Var]bool{} // passed to a function
 	var stack []ast.Node
 	ast.Inspect(body, func(n ast.Node) bool {
 		if n == nil {
@@ -78,11 +86,20 @@ func scalarRangeVars(info *types.Info, body *ast.BlockStmt) map[*types.Var][]int
 			if !slices.Contains(fields[v], i) {
 				fields[v] = append(fields[v], i)
 			}
+		} else if copies, ok := wholeUse(info, stack, v); ok && (copies || !passed[v]) && pe.fromLocals(v.Type()) {
+			whole[v] = true
+			passed[v] = passed[v] || !copies
 		} else {
 			bad[v] = true
 		}
 		return true
 	})
+	for v := range whole {
+		fields[v] = nil
+		for i := range cands[v].NumFields() {
+			fields[v] = append(fields[v], i)
+		}
+	}
 	out := map[*types.Var][]int{}
 	for v := range cands {
 		if !bad[v] {
@@ -150,4 +167,77 @@ func fieldRead(info *types.Info, stack []ast.Node) (int, bool) {
 		}
 	}
 	return s.Index()[0], true
+}
+
+// maxFromLocals is the number of fields up to which a range variable used
+// as a whole is held in locals.
+const maxFromLocals = 8
+
+// fromLocals reports whether a value of struct type t can be made of locals
+// holding its fields: they are few, have no aggregates among them, which
+// would be copied, and no slices that own their headers.
+func (pe *pkgEmitter) fromLocals(t types.Type) bool {
+	st := t.Underlying().(*types.Struct)
+	if n := st.NumFields(); n == 0 || n > maxFromLocals {
+		return false
+	}
+	for i := range st.NumFields() {
+		f := st.Field(i)
+		if f.Name() == "_" || isAggregate(f.Type()) || isTypeParam(f.Type()) {
+			return false
+		}
+		if _, ok := f.Type().Underlying().(*types.Slice); ok && !f.Exported() && (f.Pkg() != pe.pkg.Types || pe.ownedField(st, i)) {
+			return false
+		}
+	}
+	return true
+}
+
+// wholeUse reports whether the identifier of v at the top of stack is a use
+// of v's value where Go makes a copy of it, or passes one to a function. In
+// the first case the lowering makes a copy too; in the second it may not
+// (Program.ShareArgs), so a second such call, or one in a loop, would make
+// more copies than the variable's own.
+func wholeUse(info *types.Info, stack []ast.Node, v *types.Var) (copies, ok bool) {
+	n := len(stack)
+	if n < 2 {
+		return false, false
+	}
+	id := stack[n-1].(ast.Expr)
+	switch p := stack[n-2].(type) {
+	case *ast.AssignStmt:
+		return true, (p.Tok == token.ASSIGN || p.Tok == token.DEFINE) && len(p.Lhs) == len(p.Rhs) && slices.Contains(p.Rhs, id)
+	case *ast.ValueSpec:
+		return true, len(p.Names) == len(p.Values)
+	case *ast.CompositeLit:
+		return true, true
+	case *ast.KeyValueExpr:
+		return true, p.Value == id
+	case *ast.ReturnStmt:
+		return true, true
+	case *ast.SendStmt:
+		return true, p.Value == id
+	case *ast.CallExpr:
+		if !slices.Contains(p.Args, id) || p.Ellipsis.IsValid() {
+			return false, false
+		}
+		if tv, ok := info.Types[unparen(p.Fun)]; ok && tv.IsType() {
+			return true, isIface(tv.Type)
+		}
+		if b := builtinOf(info, unparen(p.Fun)); b != nil {
+			return true, b.Name() == "append"
+		}
+		for i := n - 2; i >= 0; i-- {
+			switch s := stack[i].(type) {
+			case *ast.ForStmt, *ast.FuncLit:
+				return false, false
+			case *ast.RangeStmt:
+				if e, ok := s.Value.(*ast.Ident); ok && info.Defs[e] == v {
+					return false, true
+				}
+				return false, false
+			}
+		}
+	}
+	return false, false
 }

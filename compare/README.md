@@ -18,6 +18,7 @@ What does it cost to write in Go, with goesm, what a web app would otherwise get
 | [smol-toml](https://github.com/squirrelchat/smol-toml) 1.9.1 | [`invoice`](invoice/invoice.go) with [go-toml](https://github.com/pelletier/go-toml) v2 | decode an invoice of 40 lines with their receipts from TOML into typed values, total it, and encode it back to TOML |
 | [@noble/post-quantum](https://github.com/paulmillr/noble-post-quantum) 0.7.1 | [`pqjwt`](pqjwt/pqjwt.go) with `crypto/mldsa` | derive an ML-DSA-65 key from a seed, issue a JWT signed with it, and verify 10 tokens |
 | [@bufbuild/protobuf](https://github.com/bufbuild/protobuf-es) 2.16.0 | [`protomsg`](protomsg/protomsg.go) with protobuf-go | decode 20 binary protobuf responses into the generated types, summarize them, mark their tasks done and encode them again |
+| the same | [`protojsonmsg`](protojsonmsg/protojsonmsg.go) with protojson | the same with the responses in JSON |
 
 For a framework, the comparison takes the part a page depends on most: rendering for React, the Markdown renderer for VitePress and Astro, the reactivity system for Vue, and for Tailwind the compiler that turns a page's class names into CSS. The Go side is ordinary Go code, as one would write it for a native program: `fmt.Errorf` with `%w`, `time.Parse`, the generated protobuf types, `html/template`. Go has no reactivity system to compare, so `reactive` is one written for this comparison with the algorithm of Vue 3.5's: each computation's sources and each source's subscribers are doubly linked lists of the same links, with version numbers, so that a computation that reads the same sources as on its last run reuses its links, and a computed value whose sources did not change is not recomputed. `utility` is likewise written for this comparison. It reads the theme's CSS and builds the utilities from it the way Tailwind does, and takes Tailwind's static utilities, static variants and property order from tables that [js/gen-utility.mjs](js/gen-utility.mjs) generates from the tailwindcss package. It covers the utilities a typical page uses and the variants that do not take a value; `group-*`, `peer-*`, `not-*`, `max-*` and the other compound or functional variants are left out. The JavaScript side is the library's usual API. The Markdown renderers escape a few characters differently, so their HTML is compared with those escapes undone. [js/libs.mjs](js/libs.mjs) holds the inputs and the workloads, and [js/impl/](js/impl) the JavaScript versions.
 
@@ -43,6 +44,7 @@ Three comparisons also have a second Go package under [light/](light), shown as 
 | smol-toml | `invoice` | 100.9 KiB | 6.6 KiB | 15.26× |
 | @noble/post-quantum | `pqjwt` | 101.9 KiB | 9.5 KiB | 10.69× |
 | @bufbuild/protobuf | `protomsg` | 197.5 KiB | 18.1 KiB | 10.92× |
+| @bufbuild/protobuf (JSON) | `protojsonmsg` | 221.4 KiB | 27.3 KiB | 8.12× |
 
 | Library | node 26.10.0 goesm | node 26.10.0 JS | ratio | bun 1.4.2 goesm | bun 1.4.2 JS | ratio |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -61,6 +63,7 @@ Three comparisons also have a second Go package under [light/](light), shown as 
 | smol-toml | 6.0 ms | 0.91 ms | 6.63× | 10 ms | 0.68 ms | 14.88× |
 | @noble/post-quantum | 55 ms | 28 ms | 1.99× | 46 ms | 46 ms | 1.01× |
 | @bufbuild/protobuf | 14 ms | 1.9 ms | 7.31× | 9.8 ms | 1.9 ms | 5.22× |
+| @bufbuild/protobuf (JSON) | 1.6 ms | 2.7 ms | 0.61× | 1.8 ms | 2.3 ms | 0.78× |
 <!-- compare:end -->
 
 Sizes are of the minified ES module bundle, compressed with gzip at level 9. Times are the median of one workload run, after a warmup. The connect-es workload answers `fetch` in-process with encoded responses, so it times the client alone: encoding the request, the protocol and decoding the response.

@@ -7,6 +7,7 @@
 package main
 
 import (
+	"encoding"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -107,6 +108,12 @@ func (j *dJSONPtr) MarshalJSON() ([]byte, error) {
 	}
 	return []byte(strconv.Itoa(j.Y)), nil
 }
+
+// dTextStr is a string, which as a map key is the name itself, without a call
+// of MarshalText.
+type dTextStr string
+
+func (t dTextStr) MarshalText() ([]byte, error) { return []byte("text " + string(t)), nil }
 
 type dTextPtr struct{ Z string }
 
@@ -588,5 +595,39 @@ func main() {
 			err = errors.New("unsupported float")
 		}
 		fmt.Printf("m%d %T %s %s\n", i, x, describe(err), out)
+	}
+
+	k, n := dTextStr("p"), dTextVal(1)
+	for _, x := range []any{
+		map[dTextStr]dTextStr{"b": "v", "a": "w"}, map[*dTextStr]int{&k: 1}, map[any]int{k: 1},
+		map[encoding.TextMarshaler]int{k: 1, n: 2}, map[*dTextVal]int{&n: 1},
+	} {
+		out, err := json.Marshal(x)
+		fmt.Printf("%T %s %s\n", x, describe(err), out)
+	}
+
+	// The error of an unsupported value holds the value.
+	c := &dCycle{V: 1}
+	c.Next = c
+	for _, x := range []any{math.NaN(), []float32{float32(math.Inf(1))}, map[string]any{"x": math.Inf(-1)}, map[float64]int{math.NaN(): 1}, c} {
+		_, err := json.Marshal(x)
+		var u *json.UnsupportedValueError
+		if errors.As(err, &u) {
+			fmt.Println(describe(err), u.Value.IsValid() && u.Value.Type() != nil, u.Value.Kind())
+		}
+	}
+
+	// A number out of range leaves a float as it is, and is 0 in an any.
+	for _, in := range []string{`{"f":1e999}`, `{"g":-1e39}`, `{"a":[1e999,2]}`, `{"s":[1e999]}`, `{"m":{"k":1e999}}`, `{"y":[1e999]}`} {
+		v := struct {
+			F float64            `json:"f"`
+			G float32            `json:"g"`
+			A [2]float64         `json:"a"`
+			S []float64          `json:"s"`
+			M map[string]float64 `json:"m"`
+			Y any                `json:"y"`
+		}{1, 2, [2]float64{3, 4}, []float64{5, 6}, map[string]float64{"k": 7}, 8.0}
+		err := json.Unmarshal([]byte(in), &v)
+		fmt.Println(in, describe(err), v)
 	}
 }
