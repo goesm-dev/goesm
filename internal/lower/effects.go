@@ -364,7 +364,7 @@ var effFree = map[string]bool{
 	// are none in code without other effects: the write of the mutex itself
 	// is what counts, and is recorded for its receiver.
 	"(*sync.waitList).wake": true,
-	// Time zones: FixedZone makes the whole-hour ones once and shares them,
+	// Time zones: FixedZone makes the unnamed whole-hour ones only once,
 	// a lookup in Local reads the host's zone once and keeps the span of its
 	// last answer, and LoadLocation reads files, sets tzsetHook, which only
 	// the Locations it returns use. A package variable holding a time or a
@@ -568,6 +568,15 @@ func effFreeArgs(info *types.Info, fn *types.Func, call *ast.CallExpr) ([]ast.Ex
 		}
 	}
 	return nil, false
+}
+
+// effShared are the functions of effFree that may return a pointer to memory
+// others hold too: time.UTC and time.Local, and the unnamed zones that
+// FixedZone makes once.
+var effShared = map[string]bool{
+	"time.FixedZone":       true,
+	"(*time.Location).get": true,
+	"time.LoadLocation":    true,
 }
 
 // effFreeIface are the interfaces whose methods (but those listed) have no
@@ -1572,6 +1581,9 @@ func (b *effBody) resultClass(call *ast.CallExpr) effTarget {
 	case !ok:
 		return effUnknownT
 	case c.free:
+		if c.fn != nil && effShared[c.fn.FullName()] {
+			return effUnknownT
+		}
 		t := effFreshT
 		for _, e := range c.from {
 			t = t.join(b.class(e))

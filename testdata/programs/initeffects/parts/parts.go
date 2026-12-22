@@ -280,3 +280,9 @@ func twice(f func(func(), int), g func()) bool { f(g, 2); return true }
 
 var _u51 = withPair(func(g func(), n int) { g() })
 var _u52 = twice(func(g func(), n int) { g() }, func() { note("passed with a number") })
+
+// Locations that others hold too.
+
+var _u53 = func() bool { z, _ := time.LoadLocation("UTC"); *z = *time.FixedZone("Changed", 0); return true }()
+var _u54 = zeroOf(time.FixedZone("", 18000))
+var _u55 = func() bool { *time.FixedZone("", 21600) = *time.FixedZone("Six", 21600); return true }()
