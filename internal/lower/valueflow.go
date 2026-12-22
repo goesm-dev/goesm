@@ -345,6 +345,9 @@ func (p *Program) findFieldVars(flow *valueFlow, convs *structConvs) {
 		if v := vars[root]; v == nil || p.stdField(v) && !p.stdField(f) {
 			vars[root] = f
 		}
+		if isIface(vars[root].Type()) != isIface(f.Type()) {
+			open[root] = true // mayConvert takes more types for the same than are
+		}
 		// The methods that a function type gives the struct embedding it
 		// read and, by a pointer receiver, set the field where no selector
 		// names it.
@@ -395,8 +398,7 @@ func structShape(st *types.Struct) string {
 // the same structShape.
 func mayConvert(a, b *types.Struct) bool {
 	for i := 0; i < a.NumFields(); i++ {
-		x, y := a.Field(i).Type(), b.Field(i).Type()
-		if !types.IdenticalIgnoreTags(x, y) && !hasTypeParam(x) && !hasTypeParam(y) {
+		if !mayUnify(a.Field(i).Type(), b.Field(i).Type(), nil, nil) {
 			return false
 		}
 	}

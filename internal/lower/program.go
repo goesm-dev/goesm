@@ -1444,7 +1444,8 @@ func mayUnify(a, b types.Type, ma, mb map[*types.TypeParam]types.Type) bool {
 		return true
 	}
 	if !hasTypeParam(a) && !hasTypeParam(b) {
-		return types.Identical(a, b)
+		// Conversions ignore the tags of struct types.
+		return types.IdenticalIgnoreTags(a, b)
 	}
 	switch a := a.(type) {
 	case *types.Named:

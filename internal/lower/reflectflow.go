@@ -537,9 +537,8 @@ func (p *Program) reflectBinds(fn *types.Func, s *types.Signature) bool {
 
 // A sigSet is a set of signatures without receivers.
 type sigSet struct {
-	seen  typeutil.Map
-	sigs  []*types.Signature
-	loose []*types.Signature // with type parameters
+	seen typeutil.Map
+	sigs []*types.Signature
 }
 
 func (s *sigSet) add(sig *types.Signature) {
@@ -548,9 +547,6 @@ func (s *sigSet) add(sig *types.Signature) {
 	}
 	s.seen.Set(sig, true)
 	s.sigs = append(s.sigs, sig)
-	if hasTypeParam(sig) {
-		s.loose = append(s.loose, sig)
-	}
 }
 
 // match reports whether a signature of s may be that of a function value of
@@ -559,11 +555,7 @@ func (s *sigSet) match(sig *types.Signature) bool {
 	if s.seen.At(sig) != nil {
 		return true
 	}
-	sigs := s.loose
-	if hasTypeParam(sig) {
-		sigs = s.sigs
-	}
-	for _, o := range sigs {
+	for _, o := range s.sigs {
 		if sigMatch(sig, o) {
 			return true
 		}
