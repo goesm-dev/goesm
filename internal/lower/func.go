@@ -504,6 +504,7 @@ func (fe *funcEmitter) funcBody(recvList *ast.FieldList, ftype *ast.FuncType, bo
 	}
 	box(recvList)
 	box(ftype.Params)
+	fe.int32Params(ftype.Params)
 	if fe.containsRecover(body) {
 		// Whether this call is the deferred call itself, the one frame in
 		// which recover() recovers (see recover in runtime/src/panic.ts).

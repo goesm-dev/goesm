@@ -148,12 +148,15 @@ func (fe *funcEmitter) stmt(s ast.Stmt, label string) {
 		if fe.splitStmt(s, m) {
 			return
 		}
-		lv := fe.opLvalue(s.X, nil)
-		t := fe.info.TypeOf(s.X)
 		op := token.ADD
 		if s.Tok == token.DEC {
 			op = token.SUB
 		}
+		if fe.smallOpAssign(op, s.X, nil, m) {
+			return
+		}
+		lv := fe.opLvalue(s.X, nil)
+		t := fe.info.TypeOf(s.X)
 		one := "1"
 		switch {
 		case isTypeParam(t):
@@ -294,7 +297,7 @@ func (fe *funcEmitter) declStmt(s *ast.DeclStmt) {
 		case len(vs.Values) == len(vars):
 			vals := make([]string, len(vars))
 			for i, v := range vars {
-				vals[i] = fe.valueOf(vs.Values[i], v.Type())
+				vals[i] = fe.initValue(v, vs.Values[i])
 			}
 			if len(vars) > 1 {
 				for i := range vals {
@@ -302,7 +305,7 @@ func (fe *funcEmitter) declStmt(s *ast.DeclStmt) {
 				}
 			}
 			for i, v := range vars {
-				fe.defineVar(m, v, vals[i])
+				fe.defineRaw(m, v, vals[i])
 			}
 		default: // tuple: f() or a comma-ok form (v, ok = m[k], <-ch, x.(T))
 			e, tt, regs := fe.multiSrc(vs.Values[0])
@@ -316,6 +319,24 @@ func (fe *funcEmitter) declStmt(s *ast.DeclStmt) {
 
 // defineVar declares a new local variable with an initial value.
 func (fe *funcEmitter) defineVar(m string, v *types.Var, init string) {
+	if fe.isInt32(v) {
+		init = asInt32(init)
+	}
+	fe.defineRaw(m, v, init)
+}
+
+// initValue lowers the initial value e of variable v as v holds it (see
+// defineRaw).
+func (fe *funcEmitter) initValue(v *types.Var, e ast.Expr) string {
+	if fe.isInt32(v) {
+		return fe.low(e).int32()
+	}
+	return fe.valueOf(e, v.Type())
+}
+
+// defineRaw is defineVar with the initial value as the variable holds it: an
+// int32 for one of int32Vars.
+func (fe *funcEmitter) defineRaw(m string, v *types.Var, init string) {
 	if v == nil || v.Name() == "_" {
 		fe.discard(m, init)
 		return
@@ -414,8 +435,11 @@ func (fe *funcEmitter) assign(s *ast.AssignStmt) {
 	m := fe.mark(s)
 	if s.Tok != token.ASSIGN && s.Tok != token.DEFINE {
 		// op-assign: x op= y
-		lv := fe.opLvalue(s.Lhs[0], s.Rhs[0])
 		op := opAssign[s.Tok]
+		if fe.smallOpAssign(op, s.Lhs[0], s.Rhs[0], m) {
+			return
+		}
+		lv := fe.opLvalue(s.Lhs[0], s.Rhs[0])
 		t := fe.info.TypeOf(s.Lhs[0])
 		var val string
 		if op == token.SHL || op == token.SHR {
@@ -454,6 +478,9 @@ func (fe *funcEmitter) assign(s *ast.AssignStmt) {
 	}
 
 	if len(s.Lhs) == 1 {
+		if fe.int32Assign(s.Tok, s.Lhs[0], s.Rhs[0], m) {
+			return
+		}
 		fe.assignOne(s.Tok, s.Lhs[0], fe.valueOf(s.Rhs[0], fe.lhsType(s.Lhs[0], fe.info.TypeOf(s.Rhs[0]))), m)
 		return
 	}
@@ -462,6 +489,9 @@ func (fe *funcEmitter) assign(s *ast.AssignStmt) {
 		// The value of a blank target is still evaluated (assignOne keeps
 		// what has effects); directParallel's are constants and variables.
 		for i, l := range s.Lhs {
+			if fe.int32Assign(s.Tok, l, s.Rhs[i], "") {
+				continue
+			}
 			if !isBlank(l) || s.Tok == token.DEFINE {
 				fe.assignOne(s.Tok, l, fe.valueOf(s.Rhs[i], fe.lhsType(l, fe.info.TypeOf(s.Rhs[i]))), "")
 			}
@@ -485,9 +515,21 @@ func (fe *funcEmitter) assign(s *ast.AssignStmt) {
 	}
 	vals := make([]string, len(s.Rhs))
 	for i, r := range s.Rhs {
+		if fe.int32Target(s.Lhs[i]) != nil {
+			vals[i] = fe.forceTmp(fe.low(r).int32())
+			continue
+		}
 		vals[i] = fe.forceTmp(fe.valueOf(r, fe.lhsType(s.Lhs[i], fe.info.TypeOf(r))))
 	}
 	for i, t := range targets {
+		if v := fe.int32Target(t.e); v != nil {
+			if fe.info.Defs[unparen(t.e).(*ast.Ident)] == v {
+				fe.defineRaw("", v, vals[i])
+			} else {
+				w.ln("%s = %s;", fe.nameOf(v), vals[i])
+			}
+			continue
+		}
 		if s.Tok == token.DEFINE {
 			fe.assignOne(s.Tok, t.e, vals[i], "")
 			continue
@@ -719,6 +761,15 @@ func (fe *funcEmitter) simpleLvalue(ref string, t types.Type) lvalue {
 	return lvalue{get: ref, set: func(rhs string) string { return ref + " = " + rhs }}
 }
 
+// varLvalue is the variable v as a target, read and set with its Go value.
+func (fe *funcEmitter) varLvalue(v *types.Var) lvalue {
+	if fe.isInt32(v) {
+		n := fe.nameOf(v)
+		return lvalue{get: "(" + n + " >>> 0)", set: func(rhs string) string { return n + " = " + asInt32(rhs) }}
+	}
+	return fe.simpleLvalue(fe.varRef(v), v.Type())
+}
+
 func (fe *funcEmitter) lvalue(e ast.Expr, prepare bool) lvalue {
 	if prepare {
 		return fe.lvalueOf(e, prepareAll)
@@ -766,7 +817,7 @@ func (fe *funcEmitter) lvalueOf(e ast.Expr, prepare int) lvalue {
 				return fmt.Sprintf("$rt.tpSet(%s, %s, %s)", fe.desc(t), n, rhs)
 			}}
 		}
-		return fe.simpleLvalue(fe.varRef(v), t)
+		return fe.varLvalue(v)
 	case *ast.SelectorExpr:
 		if _, ok := fe.info.Selections[x]; !ok {
 			v := fe.info.Uses[x.Sel].(*types.Var) // package-qualified variable
@@ -938,7 +989,7 @@ func (fe *funcEmitter) forStmt(s *ast.ForStmt, label string) {
 				decls = nil
 				break
 			}
-			val := fe.valueOf(as.Rhs[i], v.Type())
+			val := fe.initValue(v, as.Rhs[i])
 			n := fe.declare(v)
 			if fe.boxed(v) {
 				decls = append(decls, fmt.Sprintf("%s: $rt.Cell<%s> = $rt.cell(%s)", n, fe.ts(v.Type()), val))
@@ -1002,7 +1053,7 @@ func (fe *funcEmitter) rangeVars(s *ast.RangeStmt, key, val string, keyT, valT t
 				}
 				val := fe.convert(b.src, b.srcT, v.Type())
 				if fe.sharedRangeVars[v] {
-					fe.w.ln("%s;", fe.simpleLvalue(fe.varRef(v), v.Type()).set(val))
+					fe.w.ln("%s;", fe.varLvalue(v).set(val))
 					continue
 				}
 				fe.defineVar("", v, val)
