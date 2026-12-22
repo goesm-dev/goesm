@@ -141,21 +141,26 @@ export function mulHi(a: number, b: number): number {
   return (Math.imul(a1, b1) + (t >>> 16) + (w >>> 16)) | 0;
 }
 
+const two_32 = 1 / 4294967296;
+
 // The remainder of the last division of divmod.
 let rh = 0, rl = 0;
 
 // divmod divides two uint64, returns the quotient and leaves the remainder
 // in rh and rl.
 function divmod(ah: number, al: number, bh: number, bl: number): number {
+  if ((ah | bh) >>> 0 < 2097152) {
+    // Below 2^53, float64 operations are exact, the quotient rounded down.
+    const a = (ah >>> 0) * 4294967296 + (al >>> 0), b = (bh >>> 0) * 4294967296 + (bl >>> 0);
+    if (b === 0) runtimePanic("integer divide by zero");
+    const q = Math.floor(a / b), r = a - q * b;
+    rh = (r * two_32) | 0;
+    rl = r | 0;
+    return pair((q * two_32) | 0, q | 0);
+  }
   if (bh === 0) {
     const b = bl >>> 0;
     if (b === 0) runtimePanic("integer divide by zero");
-    if (ah === 0) {
-      const a = al >>> 0, q = Math.floor(a / b);
-      rh = 0;
-      rl = (a - q * b) | 0;
-      return pair(0, q | 0);
-    }
     if (b < 2097152) {
       // Long division: a remainder below 2^21 and 32 more bits are exact.
       const a = ah >>> 0, q1 = Math.floor(a / b);
@@ -179,7 +184,7 @@ function divmod(ah: number, al: number, bh: number, bl: number): number {
   // b >= 2^21, so the quotient is below 2^43 and the one of the operands
   // rounded to float64 is off by one at most.
   let q = Math.floor(((ah >>> 0) * 4294967296 + (al >>> 0)) / ((bh >>> 0) * 4294967296 + (bl >>> 0)));
-  let qh = Math.floor(q / 4294967296) | 0, ql = q | 0;
+  let qh = (q * two_32) | 0, ql = q | 0; // q / 2^32 is exact
   // r = a - q*b modulo 2^64
   const ph = (mulHi(ql, bl) + Math.imul(qh, bl) + Math.imul(ql, bh)) | 0, pl = Math.imul(ql, bl);
   let l = (al >>> 0) - (pl >>> 0);
@@ -189,14 +194,14 @@ function divmod(ah: number, al: number, bh: number, bl: number): number {
     // The quotient is one too large: r is 2^64 less a few thousand, while
     // any other r is below b + 2^13 and b below 2^63.
     q--;
-    qh = Math.floor(q / 4294967296) | 0;
+    qh = (q * two_32) | 0;
     ql = q | 0;
     const s = (l >>> 0) + (bl >>> 0);
     h = (h + bh + (s > 4294967295 ? 1 : 0)) | 0;
     l = s | 0;
   } else if (h >>> 0 > bh >>> 0 || h === bh && l >>> 0 >= bl >>> 0) {
     q++;
-    qh = Math.floor(q / 4294967296) | 0;
+    qh = (q * two_32) | 0;
     ql = q | 0;
     const s = (l >>> 0) - (bl >>> 0);
     h = (h - bh - (s < 0 ? 1 : 0)) | 0;
@@ -207,11 +212,16 @@ function divmod(ah: number, al: number, bh: number, bl: number): number {
   return pair(qh, ql);
 }
 
+// The quotients and remainders of operands below 2^31, which most are, take
+// int32 operators.
+
 export function pairDivU(ah: number, al: number, bh: number, bl: number): number {
+  if ((ah | bh) === 0 && al >= 0 && bl > 0) return pair(0, (al / bl) | 0);
   return divmod(ah, al, bh, bl);
 }
 
 export function pairRemU(ah: number, al: number, bh: number, bl: number): number {
+  if ((ah | bh) === 0 && al >= 0 && bl > 0) return pair(0, al % bl);
   divmod(ah, al, bh, bl);
   return pair(rh, rl);
 }
@@ -222,6 +232,7 @@ function negate(h: number, l: number): number {
 }
 
 export function pairDivS(ah: number, al: number, bh: number, bl: number): number {
+  if ((ah | bh) === 0 && al >= 0 && bl > 0) return pair(0, (al / bl) | 0);
   const minus = (ah ^ bh) < 0;
   if (ah < 0) {
     al = negate(ah, al);
@@ -236,6 +247,7 @@ export function pairDivS(ah: number, al: number, bh: number, bl: number): number
 }
 
 export function pairRemS(ah: number, al: number, bh: number, bl: number): number {
+  if ((ah | bh) === 0 && al >= 0 && bl > 0) return pair(0, al % bl);
   const minus = ah < 0;
   if (minus) {
     al = negate(ah, al);

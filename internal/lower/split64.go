@@ -675,6 +675,9 @@ func (g *pairGen) compare(x *ast.BinaryExpr) string {
 			}
 			return "((" + ah + " | " + al + ") " + x.Op.String() + "= 0)"
 		}
+		if ah == bh && intLiteral(ah) {
+			return "(" + al + " " + x.Op.String() + "= " + bl + ")"
+		}
 		if x.Op == token.EQL {
 			return "(" + al + " === " + bl + " && " + ah + " === " + bh + ")"
 		}
@@ -695,7 +698,7 @@ func (g *pairGen) less(op token.Token, ah, al, bh, bl string, signed bool) strin
 		return "(" + s + " >>> 0)"
 	}
 	low := unsigned(al) + " " + op.String() + " " + unsigned(bl)
-	if ah == "0" && bh == "0" {
+	if ah == bh && intLiteral(ah) {
 		return "(" + low + ")"
 	}
 	ah, bh = g.simple(ah), g.simple(bh)
@@ -839,7 +842,18 @@ func (g *pairGen) divide(op token.Token, ah, al, bh, bl string, t types.Type, m 
 	} else {
 		name += "U"
 	}
-	return g.result(m + "$rt.pair" + name + "(" + ah + ", " + al + ", " + bh + ", " + bl + ")")
+	call := m + "$rt.pair" + name + "(" + ah + ", " + al + ", " + bh + ", " + bl + ")"
+	if op == token.REM && bh == "0" && intLiteral(bl) {
+		// The remainder fits in the low half.
+		if !signed {
+			return "0", g.temp(call)
+		}
+		if !strings.HasPrefix(bl, "-") {
+			lo := g.temp(call)
+			return "(" + lo + " >> 31)", lo
+		}
+	}
+	return g.result(call)
 }
 
 // shiftBy lowers a << n and a >> n for an a of type t.

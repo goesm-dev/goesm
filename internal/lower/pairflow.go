@@ -24,20 +24,23 @@ import (
 // minimum cut of the graph is a cheapest choice. Costs are weighted by loop
 // depth.
 
-// The costs, in about nanoseconds of JavaScriptCore; V8's operations on
-// BigInts are cheaper as long as it can keep them in registers.
+// The costs, in about nanoseconds: between those of JavaScriptCore, where
+// an operator on BigInts takes 20 or more, and of V8, which computes on
+// machine integers as long as the BigInts stay in local variables.
 const (
-	costBigOp   = 20 // an operator on BigInts, with the truncation to 64 bits
-	costBigDiv  = 30
+	costBigOp   = 12 // an operator on BigInts, with the truncation to 64 bits
+	costBigDiv  = 25
 	costBigCmp  = 5
-	costBigNum  = 15 // between a BigInt and a number
-	costBigCall = 40 // a function of math/bits
+	costBigNum  = 10 // between a BigInt and a number
+	costBigCall = 30 // a function of math or math/bits
 	costOp      = 2  // an operator on halves
-	costMul     = 6
-	costDiv     = 12
-	costSplit   = 10 // from a BigInt to halves
-	costJoin    = 20 // from halves to a BigInt
-	costSize    = 3  // the longer code of an operator on halves, wherever it is
+	costMul     = 5
+	costDiv     = 10
+	costSplit   = 8  // from a BigInt to halves
+	costJoin    = 14 // from halves to a BigInt
+	costEnter   = 24 // costSplit of a parameter
+	costLeave   = 42 // costJoin of an argument or result: V8 may inline the call
+	costSize    = 2  // the longer code of an operator on halves, wherever it is
 
 	loopWeight   = 8 // how much more often a loop's body runs
 	maxLoopDepth = 4
@@ -116,7 +119,7 @@ func split64Vars(info *types.Info, recv, params *ast.FieldList, results *ast.Fie
 func (f *pairFlow) params(l *ast.FieldList) {
 	f.eachField(l, func(v *types.Var) {
 		if f.cands[v] {
-			f.flow(noPair, f.varNode(v))
+			f.cost(f.varNode(v), 0, costEnter)
 		}
 	})
 }
@@ -139,7 +142,16 @@ func (f *pairFlow) function(params, results *ast.FieldList, body *ast.BlockStmt)
 // returned adds the return of the named results as BigInts.
 func (f *pairFlow) returned() {
 	for _, v := range f.results {
-		f.flow(f.varNode(v), noPair)
+		f.cost(f.varNode(v), 0, costLeave)
+	}
+}
+
+// leave adds the use of e as an argument or a result.
+func (f *pairFlow) leave(e ast.Expr) {
+	if f.is64(e) && !f.used[e] {
+		if n := f.node(e); n != free && n != noPair {
+			f.cost(n, 0, costLeave)
+		}
 	}
 }
 
@@ -441,6 +453,9 @@ func (f *pairFlow) walk(n ast.Node) {
 			if len(n.Results) == 0 {
 				f.returned()
 			}
+			for _, r := range n.Results {
+				f.leave(r)
+			}
 		case *ast.FuncLit:
 			f.function(n.Type.Params, n.Type.Results, n.Body)
 			return false
@@ -564,6 +579,11 @@ func (f *pairFlow) expr(e ast.Expr) {
 		}
 		if pairCall(f.info, e) == pairCount { // bits.Len64(x), an int
 			f.op(e, costBigCall, 2*costOp, e.Args[0])
+		}
+		if tv := f.info.Types[e.Fun]; !tv.IsType() && !tv.IsBuiltin() {
+			for _, a := range e.Args {
+				f.leave(a)
+			}
 		}
 	}
 }
