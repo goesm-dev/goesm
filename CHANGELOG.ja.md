@@ -10,6 +10,10 @@ v0.0.1-beta.9 以降に `main` に入った変更です。差分は [v0.0.1-beta
 
 ### バンドルサイズ
 
+- reflection に渡ることのない値の method を残さなくなりました。`http.Get` は `big.Int` と X.509 の書式化がなくなり、minify 後 564 KB から 425 KB (gzip で 160 KB から 122 KB、`TestBundleSize/httpget`)、1 つの Connect サービスのクライアントは 1.72 MB から 1.60 MB (424 KB から 390 KB、`TestUseCaseWebClient`)、`html/template` を描画するパッケージは 866 KB から 723 KB (240 KB から 202 KB、`testdata/usecases/ssr`) になりました。fmt と encoding/json は値の中で見つけたものの method を呼びます。これまでは、どれかの interface 値に入る型のすべてを、そこで見つかるかもしれない型とみなしていました。
+  - fmt と encoding/json は、`reflect.ValueOf` と同じく値を `any` で受け取ります。そこで reflection が届くのは、`any` に変換する型、値が直接またはほかの interface 型を通して `any` に変換されるか型アサーションされる interface 型に変換する型、それらの値が持つものだけになりました (`internal/lower/storedflow.go`)。`net/http` は `*Transport` を `RoundTripper` に入れ、それを `any` に変換するコードはないので、fmt が TLS の設定の証明書に行き着くことはありません。
+  - ジェネリック関数が interface 値に入れる型は、到達できるコードが渡す型引数について、その関数が変換する型です。これまでは、使われない変数や型の宣言にあるものも含めて、すべての型引数を interface 値に入る型とみなしていました。
+  - 定数の書式が `%T` で出力する引数と、`reflect.TypeOf(x).String()` の `x` から渡るのは型だけで、値は渡りません。
 - 1 つの Connect サービスのクライアントは、minify 後 2.10 MB から 1.72 MB (gzip で 515 KB から 424 KB、`TestUseCaseWebClient`) になりました。リクエストを `fetch` で送るのに、`http.DefaultTransport` の `Proxy` フィールドが持つ `ProxyFromEnvironment` が、国際化ドメイン名の表とともに残っていました。protobuf は古い形で生成されたメッセージの method を `reflect.Value.Call` で呼びます。この呼び出しがあるプログラムでは、reflection がどの関数フィールドも読んで呼べるとみなしていました。`v.MethodByName("M").Call(nil)` や `reflect.Method` の `Func` の呼び出しのように、呼ぶものが必ず reflection で探した method で、引数も reflection で読んだ値でなければ、フィールドの関数を呼ぶとはみなしません。
 - 標準ライブラリの関数を reflection だけが struct のフィールドから読み、プログラム自身のフィールドに入れてプログラムが呼ぶ場合に、その関数が残るようになりました。`http.DefaultTransport` の `Proxy` を `reflect.ValueOf(&hooks).Elem().Field(0).Set(v.FieldByName("Proxy"))` で入れて呼ぶと、「was left out as never called」で panic していました。到達するコードが同じ signature の関数値を呼ぶとき、こうした関数は呼ばれるとみなします。
 - 使われないパッケージ変数が、ふつうの呼び出しで初期化されていても、標準ライブラリを残さなくなりました。タイムゾーン、時刻、コピーや並べ替えをした slice、書式化したエラー、解析した数値と URL、logger を変数に持つパッケージから、どれも使わない関数を 1 つだけ呼ぶプログラムは、minify 後 305 KB から 15.7 KB (gzip で 89 KB から 6.0 KB、`TestBundleSize/unusedvars`) になります。定数のためだけに `net/http` を import するプログラムは 112 KB から 11.5 KB (gzip で 35 KB から 4.7 KB、`httpstatus`) になります。パッケージの初期化の解析 (`internal/lower/effects.go`) は、これらの初期化子を副作用とみなしていました:
@@ -72,6 +76,7 @@ v0.0.1-beta.9 以降に `main` に入った変更です。差分は [v0.0.1-beta
 
 ### 修正
 
+- JavaScript が `any` 型の引数に渡すハンドルを、中の値の method を使って出力するようになりました。プログラム自身がハンドルの型の値を interface 型に変換していないと、fmt は `String` method を持つ型のフィールドを `&{0}` のように元の値のまま出力していました (`testdata/semantics/jspassback`)。
 - ビルドの実行中に編集されたファイルについて、モジュールキャッシュが誤った module を残さないようになりました。goesm はファイルを parse したあと、キャッシュのキーを作るためにもう一度ファイルを読んでいたので、古い内容の module が新しい内容のキーで保存されていました。エディターが続けて 2 回保存すると、開発サーバーは、再起動しても、次にファイルが変わるまで 1 回目の保存の内容を表示し続けました。キーは parse した内容から作るようになり、そのあとで lowering が読むファイル (埋め込むファイルと source map の元のファイル) がキーのときと同じ場合にだけ、module を保存します。
 - 別の関数型への変換を通して呼ぶ関数リテラル (`handler(func(n int) string { ... })(1)`) と、直接 range する関数リテラル (`for x := range func(yield func(int) bool) { ... }`) をビルドできるようになりました。goesm が生成するアロー関数を括弧で囲んでいなかったため、esbuild がその module を拒否していました。
 - `type anything interface{}` のような名前付きの空インターフェース型への `json.Unmarshal` は、Go と同じく `map[string]interface{}` と `[]interface{}` の値を入れます。これまでランタイムの復号器は、名前付きの型のマップとスライスを作っていました。

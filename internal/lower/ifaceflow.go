@@ -80,7 +80,11 @@ type ifaceTypes struct {
 	uses       *reflectUses
 	seen       typeutil.Map
 	method     func(t types.Type, fn *types.Func)
-	structs    func(t *types.Struct) // called for each struct type reflection reaches, if not nil
+	// structs, iface and param, if not nil, are called for each struct type,
+	// interface type and type parameter that reflection reaches.
+	structs func(t *types.Struct)
+	iface   func(t types.Type)
+	param   func(t *types.TypeParam)
 	// stored are the types stored in interface values, without what
 	// reflection reaches from them.
 	stored    []types.Type
@@ -101,7 +105,7 @@ func (p *Program) newIfaceTypes(uses *reflectUses, method func(t types.Type, fn 
 
 // conv records a conversion from src to dst (see findConversions).
 func (s *ifaceTypes) conv(src, dst types.Type) {
-	if src != nil && dst != nil && isIface(dst) && !isIface(src) {
+	if src != nil && dst != nil && dst != typeOnly && isIface(dst) && !isIface(src) {
 		s.addStored(src)
 	}
 }
@@ -177,7 +181,12 @@ func (s *ifaceTypes) add(t types.Type) {
 	}
 	switch u := t.(type) {
 	case *types.TypeParam:
-		return // covered by the instantiations' type arguments
+		// Otherwise covered by the instantiations' type arguments.
+		if s.param != nil {
+			s.seen.Set(t, true)
+			s.param(u)
+		}
+		return
 	case *types.Basic:
 		if u.Info()&types.IsUntyped != 0 {
 			if u.Kind() == types.UntypedNil {
@@ -192,7 +201,11 @@ func (s *ifaceTypes) add(t types.Type) {
 		return
 	}
 	s.seen.Set(t, true)
-	if !isIface(t) {
+	if isIface(t) {
+		if s.iface != nil {
+			s.iface(t)
+		}
+	} else {
 		ms := s.msets.MethodSet(t)
 		for i := 0; i < ms.Len(); i++ {
 			fn := ms.At(i).Obj().(*types.Func)
@@ -282,8 +295,13 @@ func (s *ifaceTypes) addCall(sig *types.Signature, method bool) {
 }
 
 // findConversions reports to conv every implicit or explicit conversion in
-// n, whose enclosing function has signature sig.
+// n, whose enclosing function has signature sig. The typeOnlyArgs are
+// converted to typeOnly.
 func (p *Program) findConversions(info *types.Info, n ast.Node, sig *types.Signature, conv func(src, dst types.Type)) {
+	p.findConversionsIn(info, n, sig, typeOnlyArgs(info, n), conv)
+}
+
+func (p *Program) findConversionsIn(info *types.Info, n ast.Node, sig *types.Signature, only map[ast.Expr]bool, conv func(src, dst types.Type)) {
 	tuple := func(dst func(i int) types.Type, srcs []ast.Expr, n int) {
 		if len(srcs) == 1 && n > 1 {
 			if t, ok := info.TypeOf(srcs[0]).(*types.Tuple); ok {
@@ -303,7 +321,7 @@ func (p *Program) findConversions(info *types.Info, n ast.Node, sig *types.Signa
 		switch n := n.(type) {
 		case *ast.FuncLit:
 			if s, ok := info.TypeOf(n).(*types.Signature); ok {
-				p.findConversions(info, n.Body, s, conv)
+				p.findConversionsIn(info, n.Body, s, only, conv)
 			}
 			return false
 		case *ast.AssignStmt:
@@ -422,6 +440,9 @@ func (p *Program) findConversions(info *types.Info, n ast.Node, sig *types.Signa
 			}
 			params := s.Params()
 			param := func(i int) types.Type {
+				if only[n.Args[min(i, len(n.Args)-1)]] {
+					return typeOnly
+				}
 				if s.Variadic() && i >= params.Len()-1 {
 					last := params.At(params.Len() - 1).Type()
 					if n.Ellipsis.IsValid() {

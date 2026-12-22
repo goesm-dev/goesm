@@ -39,3 +39,7 @@ func pushed(x int) int
 func Greet() string {
 	return fmt.Sprintf("%s; pushed(4)=%d", strings.Join(calls, ", "), pushed(4))
 }
+
+type parcel struct{ V interface{ Content() } }
+
+func show(p *parcel) { fmt.Println(p.V) }
