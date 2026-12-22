@@ -3,6 +3,7 @@ package test
 import (
 	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -10,8 +11,6 @@ import (
 	"github.com/evanw/esbuild/pkg/api"
 
 	"github.com/goesm-dev/goesm/internal/build"
-	"github.com/goesm-dev/goesm/internal/lower"
-	"github.com/goesm-dev/goesm/internal/parts"
 )
 
 // One program can start from several packages, as the components of an app
@@ -60,21 +59,26 @@ console.log([a.Add(2), a.Add(3), b.Count(), await b.Wait(), box.Get(), b.AddTwic
 // one uses, also of a package that both import.
 func TestEntriesInParts(t *testing.T) {
 	requireNode(t)
-	l, err := build.Lower(testdata("semantics"), []string{"./entries/a", "./entries/b"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	mods, err := parts.Split(l.Mods, l.Entries)
-	if err != nil {
-		t.Fatal(err)
-	}
 	out := t.TempDir()
-	if err := build.WriteTS(out, mods); err != nil {
-		t.Fatal(err)
+	goesm := filepath.Join(out, "goesm")
+	if msg, err := exec.Command("go", "build", "-o", goesm, "../cmd/goesm").CombinedOutput(); err != nil {
+		t.Fatalf("building goesm: %v\n%s", err, msg)
+	}
+	whole, divided := filepath.Join(out, "whole"), filepath.Join(out, "divided")
+	cmd := exec.Command(goesm, "emit-ts", "-o", whole, "-parts", divided, "./entries/a", "./entries/b")
+	cmd.Dir = testdata("semantics")
+	msg, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("goesm emit-ts: %v\n%s", err, msg)
+	}
+	for _, f := range []string{filepath.Join(whole, "example.com/sem/entries/shared.ts"), filepath.Join(divided, "example.com/sem/entries/shared$1.ts")} {
+		if _, err := os.Stat(f); err != nil || !strings.Contains(string(msg), f+"\n") {
+			t.Errorf("%s written and listed: %v", f, err)
+		}
 	}
 	var points []string
-	for _, e := range l.Entries {
-		points = append(points, filepath.Join(out, filepath.FromSlash(lower.ModuleFile(e))))
+	for _, e := range []string{"a", "b"} {
+		points = append(points, filepath.Join(divided, "example.com", "sem", "entries", e+".ts"))
 	}
 	dist := filepath.Join(out, "dist")
 	res := api.Build(api.BuildOptions{

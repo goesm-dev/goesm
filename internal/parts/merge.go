@@ -9,15 +9,16 @@ import (
 // chunkCost is what one more chunk costs an entry that loads it, in bytes of
 // TypeScript: a request, the names it imports from the others, and a
 // compressor that starts over.
-const chunkCost = 4000
+const chunkCost = 16_000
 
 // merge gives small sets of entries up for larger ones. A bundler makes a
-// chunk of what exactly the same entries use, and in a program with many
-// entries most of these sets share only a few small declarations. merge
-// moves the statements of such a set to parts of their packages that more
-// entries use, with what they need, if loading them costs the other entries
-// less than a chunk of their own costs (cost) the entries of the set. It
-// returns how much less all entries load then, counted with their chunks.
+// chunk of what exactly the same entries use, unless that is one entry,
+// which has a chunk anyway, and in a program with many entries most of these
+// sets share only a few small declarations. merge moves the statements of
+// such a set to parts of their packages that more entries use, with what
+// they need, if loading them costs the other entries less than a chunk of
+// their own costs (cost) the entries of the set. It returns how much less
+// all entries load then, counted with their chunks.
 //
 // A statement moves only to a part that its package has without it. In a
 // part of its own, the same modules as before would import it, and the
@@ -69,6 +70,14 @@ func (m *merger) group(entries set) *group {
 	return m.groups[k]
 }
 
+// chunk is what the entries of g load for a chunk of its own.
+func (m *merger) chunk(g *group) int {
+	if n := g.entries.len(); n > 1 {
+		return n * m.cost
+	}
+	return 0
+}
+
 func (g *group) add(s *stmt) {
 	g.stmts = append(g.stmts, s)
 	g.size += s.size()
@@ -93,7 +102,7 @@ func (m *merger) dissolve(g *group) (saved int) {
 		// The part in which they cost the least.
 		var best []*stmt
 		var to *group
-		least := g.entries.len()*m.cost - moves.loaded
+		least := m.chunk(g) - moves.loaded
 		seen := map[*group]bool{g: true, nil: true}
 		for _, s := range mod.stmts {
 			if seen[s.group] {
@@ -122,10 +131,10 @@ func (m *merger) dissolve(g *group) (saved int) {
 	}
 	for g, n := range change {
 		if n < 0 && len(g.stmts)+n == 0 {
-			saved += g.entries.len() * m.cost
+			saved += m.chunk(g)
 		}
 		if n > 0 && len(g.stmts) == 0 {
-			saved -= g.entries.len() * m.cost
+			saved -= m.chunk(g)
 		}
 	}
 	if saved <= 0 {

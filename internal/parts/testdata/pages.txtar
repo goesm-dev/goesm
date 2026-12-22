@@ -1,5 +1,5 @@
-Two pages use package app/lib. What both use of it is app/lib.ts, what one
-uses is a part of its own, and Unused is in none.
+Two pages use package app/lib. What both use of it is app/lib.ts, and what
+one uses is a part of its own, as is Unused with Other, which none uses.
 entries: app/one app/two
 
 -- in/app/lib.ts --
@@ -112,6 +112,19 @@ function Print(it: Item): void {
   fmt.Println(label(it));
 }
 export { Print };
+-- out/app/lib$3.ts --
+// goesm header
+import * as $rt from "../@goesm/runtime/index.ts";
+class Other {
+}
+const Other$type: $rt.Type = /* @__PURE__ */ $rt.defined("app/lib", "Other", () => {
+  $rt.setUnderlying(Other$type, $rt.structOf([]), Other);
+});
+$rt.flushTypes(); // the defined types' underlying types and methods
+function Unused(): $rt.Iface {
+  return $rt.iface(Other$type, new Other());
+}
+export { Other, Other$type, Unused };
 -- out/fmt.ts --
 // goesm header
 import * as $rt from "./@goesm/runtime/index.ts";
@@ -119,6 +132,12 @@ function Println(s: string): void {
   $rt.print(s);
 }
 export { Println };
+-- out/fmt$1.ts --
+// goesm header
+function Sprint(s: string): string {
+  return s;
+}
+export { Sprint };
 -- out/app/one.ts --
 // goesm header
 import * as lib from "./lib.ts";

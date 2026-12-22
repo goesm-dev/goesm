@@ -98,7 +98,7 @@ function Names(): $rt.S<string> {
 function First(): string {
   return first;
 }
-export { SetLevel, Names, First };
+export { SetLevel, Names, First, level as $_level };
 -- out/app/log$2.ts --
 // goesm header
 import { $_start as start } from "./log.ts";
@@ -106,6 +106,13 @@ function Start(): number {
   return start;
 }
 export { Start };
+-- out/app/log$3.ts --
+// goesm header
+import { $_level as level } from "./log$1.ts";
+function Level(): string {
+  return level;
+}
+export { Level };
 -- out/app/late.ts --
 // goesm header
 import * as $rt from "../@goesm/runtime/index.ts";

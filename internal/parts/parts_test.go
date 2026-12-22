@@ -290,8 +290,9 @@ func TestParseErrors(t *testing.T) {
 	}
 }
 
-// TestPositions checks that each piece of code of the parts maps to the
-// source position it had in the module of its package.
+// TestPositions checks that the parts of a package have all its code, each
+// piece once and at the source position it had in the package's module, and
+// that they export together what it did.
 func TestPositions(t *testing.T) {
 	l, err := build.Lower(filepath.Join("..", "..", "testdata", "semantics"), []string{"./stdlibuse"})
 	if err != nil {
@@ -301,16 +302,14 @@ func TestPositions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var all, some []*stmt
+	var some []*stmt
 	for _, m := range p.order {
 		for i, s := range m.stmts {
-			all = append(all, s)
 			if i%7 == 0 {
 				some = append(some, s)
 			}
 		}
 	}
-	p.markFrom(nil, all) // no statement is left out
 	p.markFrom(nil, some)
 	mods, err := p.split(0)
 	if err != nil {
@@ -322,10 +321,12 @@ func TestPositions(t *testing.T) {
 	want, got := map[string]int{}, map[string]int{}
 	for _, m := range l.Mods {
 		addPositions(t, want, m.Path, m)
+		addExports(want, m.Path, m)
 	}
 	for _, m := range mods {
 		path, _, _ := strings.Cut(m.Path, "$")
 		addPositions(t, got, path, m)
+		addExports(got, path, m)
 	}
 	if len(want) == 0 {
 		t.Error("no positions")
@@ -338,6 +339,21 @@ func TestPositions(t *testing.T) {
 	}
 	for pos := range got {
 		t.Errorf("%s is only in a part", pos)
+	}
+}
+
+// exportList is the list of what a module declares and exports.
+var exportList = regexp.MustCompile(`(?m)^export \{ (.*) \};$`)
+
+// addExports counts the exports of m, without those that only its other
+// parts import.
+func addExports(counts map[string]int, path string, m *lower.Module) {
+	for _, list := range exportList.FindAllStringSubmatch(m.TS, -1) {
+		for _, x := range strings.Split(list[1], ", ") {
+			if !strings.Contains(x, " as $_") {
+				counts[path+" exports "+x]++
+			}
+		}
 	}
 }
 
@@ -387,7 +403,7 @@ func TestMerge(t *testing.T) {
 			t.Errorf("cost %d: nothing merged", cost)
 		}
 	}
-	for seed := range uint64(500) {
+	for seed := range uint64(2000) {
 		for _, cost := range []int{0, 20, 200} {
 			r := rand.New(rand.NewPCG(seed, 0))
 			p := &program{}
@@ -463,8 +479,8 @@ func testMerge(t *testing.T, p *program, cost int) (saved int) {
 
 // loaded returns how many bytes the entries of p load together if they use
 // the statements as used says: each loads the parts with a statement it
-// uses, and those that they import. The parts that the same entries load
-// make a chunk, which costs each of them cost.
+// uses, and those that they import. The parts that the same entries load,
+// more than one, make a chunk, which costs each of them cost.
 func loaded(p *program, used map[*stmt]set, cost int) (bytes int) {
 	type part struct {
 		m       *module
@@ -504,7 +520,9 @@ func loaded(p *program, used map[*stmt]set, cost int) (bytes int) {
 		}
 	}
 	for _, n := range chunks {
-		bytes += n * cost
+		if n > 1 {
+			bytes += n * cost
+		}
 	}
 	return bytes
 }

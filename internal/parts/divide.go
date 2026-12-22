@@ -139,14 +139,15 @@ func (p *program) divide(m *module) {
 		}
 		return byKey[k]
 	}
-	if m.evals && m.evaluated.len() > 0 {
+	if m.evals {
 		add(m.evaluated).first = true
 	}
 	for _, s := range m.stmts {
-		if s.entries.len() > 0 {
-			s.part = add(s.entries)
-			s.part.stmts = append(s.part.stmts, s)
+		if s.flush || s.name == "$ir" {
+			continue // each part that needs one has its own
 		}
+		s.part = add(s.entries)
+		s.part.stmts = append(s.part.stmts, s)
 	}
 	// The part at the package's path is the one its initialization is in,
 	// or else the one most entries use. An entry's exports are there.

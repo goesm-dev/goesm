@@ -11,8 +11,8 @@
 // module of their own, a part, so that a bundler can put each in a chunk
 // that only those entries load. The part of p.ts with what runs when the
 // package is initialized stays at p.ts; the others are p$1.ts, p$2.ts and so
-// on ("$" cannot occur in an import path). An entry with several parts is a
-// module that exports what they do. Declarations no entry uses are left out.
+// on ("$" cannot occur in an import path), the last one with what no entry
+// uses. An entry with several parts is a module that exports what they do.
 //
 // The program does the same as before:
 //
