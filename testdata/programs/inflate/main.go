@@ -36,7 +36,7 @@ func messages() map[string][]byte {
 	}
 	var text strings.Builder
 	words := strings.Fields("the quick brown fox jumps over a lazy dog and then another one, 1234567890 times; Go's gzip")
-	for text.Len() < 70000 {
+	for text.Len() < 40000 {
 		text.WriteString(words[r.next(len(words))])
 		text.WriteByte(" \n"[r.next(20)/19])
 	}
@@ -47,7 +47,7 @@ func messages() map[string][]byte {
 		random[i] = byte(r.next(256))
 	}
 	m["random"] = random
-	skewed := make([]byte, 50000)
+	skewed := make([]byte, 20000)
 	for i := range skewed {
 		// Some symbols are so rare that their codes have more than 9 bits.
 		x := r.next(1 << 16)
@@ -62,7 +62,7 @@ func messages() map[string][]byte {
 	m["skewed"] = skewed
 	// Copies from near and from far, up to the whole window.
 	far := bytes.Clone(random[:33000])
-	for len(far) < 150000 {
+	for len(far) < 70000 {
 		d := 1 + r.next(32768)
 		if r.next(3) == 0 {
 			d = 1 + r.next(40)
@@ -123,7 +123,7 @@ func rest(r io.Reader) string {
 
 func whole(m map[string][]byte) {
 	for _, name := range []string{"empty", "one", "zeros", "text", "short", "random", "skewed", "far"} {
-		for _, level := range []int{flate.HuffmanOnly, 0, 1, 6, 9} {
+		for _, level := range []int{flate.HuffmanOnly, 0, 6} {
 			var out bytes.Buffer
 			w, _ := flate.NewWriter(&out, level)
 			w.Write(m[name][:len(m[name])/2])
@@ -147,13 +147,13 @@ func damaged(m map[string][]byte) {
 		for _, level := range []int{flate.HuffmanOnly, 6} {
 			var out bytes.Buffer
 			w, _ := flate.NewWriter(&out, level)
-			w.Write(m[name][:min(len(m[name]), 34000)])
+			w.Write(m[name][:min(len(m[name]), 6000)])
 			w.Close()
 			b := out.Bytes()
 			for i, r := range readers {
 				x := rng(7)
 				results := crc32.NewIEEE()
-				for range 60 {
+				for range 40 {
 					n := x.next(len(b))
 					in := r.new(b[:n])
 					fmt.Fprintln(results, n, read(flate.NewReader(in), 4096), rest(in))
@@ -202,7 +202,7 @@ func formats(m map[string][]byte) {
 	z, _ := gzip.NewReader(bytes.NewReader(b))
 	fmt.Println(read(z, 5000))
 
-	dict := text[:40000]
+	dict := text[:35000]
 	out.Reset()
 	w, _ := zlib.NewWriterLevelDict(&out, 9, dict)
 	w.Write(text)

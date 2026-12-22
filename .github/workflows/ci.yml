@@ -34,7 +34,8 @@ jobs:
       - run: test -z "$(gofmt -l .)"
       - run: go vet ./...
       - run: npm ci --prefix test
-      - run: go test ./...
+      # Up to 10 minutes, the default timeout, when nothing is cached.
+      - run: go test -timeout 20m ./...
         env:
           GOESM_REQUIRE_TOOLS: "1"
   otelc:
