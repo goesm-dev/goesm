@@ -353,7 +353,7 @@ type floatEncoder int // number of bits
 func (bits floatEncoder) encode(e *encodeState, v reflect.Value, opts encOpts) {
 	f := v.Float()
 	if math.IsInf(f, 0) || math.IsNaN(f) {
-		e.error(&UnsupportedValueError{Str: strconv.FormatFloat(f, 'g', -1, int(bits))})
+		e.error(&UnsupportedValueError{v, strconv.FormatFloat(f, 'g', -1, int(bits))})
 	}
 	b := e.AvailableBuffer()
 	b = mayAppendQuote(b, opts.quoted)
@@ -751,8 +751,8 @@ type reflectWithString struct {
 }
 
 // resolveKeyName returns the object name of the map key k as json v2 does:
-// the text of a TextMarshaler, a string, or a number, through pointers and
-// interfaces. Other keys fail with errNonStringName.
+// a string, the text of a TextMarshaler of another kind, or a number, through
+// pointers and interfaces. Other keys fail with errNonStringName.
 func resolveKeyName(k reflect.Value) (string, error) {
 	switch k.Kind() {
 	case reflect.Interface:
@@ -764,11 +764,17 @@ func resolveKeyName(k reflect.Value) (string, error) {
 			// json v2 writes a float64 in an interface as a number,
 			// which cannot be a name.
 			if f := el.Float(); math.IsInf(f, 0) || math.IsNaN(f) {
-				return "", &UnsupportedValueError{Str: strconv.FormatFloat(f, 'g', -1, 64)}
+				return "", &UnsupportedValueError{el, strconv.FormatFloat(f, 'g', -1, 64)}
 			}
 			return "", errNonStringName
 		}
 		return resolveKeyName(el)
+	case reflect.String:
+		return k.String(), nil
+	case reflect.Pointer:
+		if !k.IsNil() && k.Type().Elem().Kind() == reflect.String {
+			return k.Elem().String(), nil
+		}
 	}
 	if tm, ok := reflect.TypeAssert[encoding.TextMarshaler](k); ok {
 		if k.Kind() == reflect.Pointer && k.IsNil() {
@@ -781,8 +787,6 @@ func resolveKeyName(k reflect.Value) (string, error) {
 		return string(buf), nil
 	}
 	switch k.Kind() {
-	case reflect.String:
-		return k.String(), nil
 	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
 		return strconv.FormatInt(k.Int(), 10), nil
 	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Uintptr:
@@ -790,7 +794,7 @@ func resolveKeyName(k reflect.Value) (string, error) {
 	case reflect.Float32, reflect.Float64:
 		bits := k.Type().Bits()
 		if f := k.Float(); math.IsInf(f, 0) || math.IsNaN(f) {
-			return "", &UnsupportedValueError{Str: strconv.FormatFloat(f, 'g', -1, bits)}
+			return "", &UnsupportedValueError{k, strconv.FormatFloat(f, 'g', -1, bits)}
 		}
 		return string(appendFloat(nil, k.Float(), bits)), nil
 	case reflect.Pointer:
