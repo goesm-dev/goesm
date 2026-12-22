@@ -36,7 +36,7 @@ const tscConfig = `{
 // be the Go signatures (not any), so wrong uses are type errors.
 const consumer = `import * as cart from "./example.com/examples/cart.ts";
 import * as workers from "./example.com/examples/workers.ts";
-import * as jsexport from "./example.com/sem/jsexport.ts";
+import * as jsexport from "./sem/example.com/sem/jsexport.ts";
 
 const items = [{ Name: "りんご", Price: 120, Quantity: 3 }];
 const total: number = cart.Total(items);
@@ -108,18 +108,23 @@ func TestTSC(t *testing.T) {
 	// files but not the consumer: its @ts-expect-error lines still need the
 	// Go types.
 	project := t.TempDir()
-	for _, tg := range []struct{ dir, pattern string }{
-		{examples, "./cart"},
-		{examples, "./workers"},
-		{testdata("semantics"), "./jsexport"},
-	} {
-		l, err := build.Lower(tg.dir, []string{tg.pattern})
-		if err != nil {
-			t.Fatalf("goesm %s: %v", tg.pattern, err)
-		}
-		if err := build.WriteTS(project, l.Mods); err != nil {
-			t.Fatal(err)
-		}
+	// The examples are one program, as each program's modules fit only each
+	// other: which functions block, and so which have synchronous clones,
+	// depends on the whole program. jsexport is another, in a directory of
+	// its own.
+	l, err := build.Lower(examples, []string{"./cart", "./workers"})
+	if err != nil {
+		t.Fatalf("goesm ./cart ./workers: %v", err)
+	}
+	if err := build.WriteTS(project, l.Mods); err != nil {
+		t.Fatal(err)
+	}
+	sem, err := build.Lower(testdata("semantics"), []string{"./jsexport"})
+	if err != nil {
+		t.Fatalf("goesm ./jsexport: %v", err)
+	}
+	if err := build.WriteTS(filepath.Join(project, "sem"), sem.Mods); err != nil {
+		t.Fatal(err)
 	}
 	for name, src := range map[string]string{"tsconfig.json": projectConfig, "consumer.ts": consumer} {
 		if err := os.WriteFile(filepath.Join(project, name), []byte(src), 0o644); err != nil {
@@ -130,7 +135,15 @@ func TestTSC(t *testing.T) {
 		t.Fatalf("tsc reported errors in a project that imports goesm's output: %v\n%s", err, res)
 	}
 
-	for _, tg := range []struct{ dir, pattern string }{
+	// Each program goes to a directory of its own, the two the consumer
+	// imports to the same places as in the project.
+	if err := build.WriteTS(out, l.Mods); err != nil {
+		t.Fatal(err)
+	}
+	if err := build.WriteTS(filepath.Join(out, "sem"), sem.Mods); err != nil {
+		t.Fatal(err)
+	}
+	for i, tg := range []struct{ dir, pattern string }{
 		{testdata("example"), "./main"},
 		{testdata("semantics"), "./basics"},
 		{testdata("semantics"), "./complexnum"},
@@ -138,7 +151,6 @@ func TestTSC(t *testing.T) {
 		{testdata("semantics"), "./generics"},
 		{testdata("semantics"), "./goroutines"},
 		{testdata("semantics"), "./int64s"},
-		{testdata("semantics"), "./jsexport"},
 		{testdata("semantics"), "./jsfuncs"},
 		{testdata("semantics"), "./jsfuncsblocking"},
 		{testdata("semantics"), "./panics"},
@@ -156,21 +168,19 @@ func TestTSC(t *testing.T) {
 		{testdata("programs"), "./timers"},
 		{testdata("programs"), "./mathfuncs"},
 		{testdata("programs"), "./jsnames"},
-		{examples, "./cart"},
 		{examples, "./textstats"},
-		{examples, "./workers"},
 	} {
 		l, err := build.Lower(tg.dir, []string{tg.pattern})
 		if err != nil {
 			t.Fatalf("goesm %s: %v", tg.pattern, err)
 		}
-		if err := build.WriteTS(out, l.Mods); err != nil {
+		if err := build.WriteTS(filepath.Join(out, fmt.Sprint(i)), l.Mods); err != nil {
 			t.Fatal(err)
 		}
 	}
 	// The generated files turn type checking off for the projects that
 	// import them (lower.NoCheck); here it stays on.
-	err := filepath.WalkDir(out, func(p string, d fs.DirEntry, err error) error {
+	err = filepath.WalkDir(out, func(p string, d fs.DirEntry, err error) error {
 		if err != nil || d.IsDir() || !strings.HasSuffix(p, ".ts") {
 			return err
 		}
@@ -211,17 +221,17 @@ func TestDTS(t *testing.T) {
 	}
 	out := t.TempDir()
 	examples, _ := filepath.Abs(filepath.Join("..", "examples"))
-	for _, tg := range []struct{ dir, pattern string }{
-		{examples, "./cart"},
-		{examples, "./workers"},
-		{testdata("semantics"), "./jsexport"},
-		{testdata("semantics"), "./jsfuncsblocking"},
+	for _, tg := range []struct{ dir, pattern, to string }{
+		{examples, "./cart", "."},
+		{examples, "./workers", "."},
+		{testdata("semantics"), "./jsexport", "sem"},
+		{testdata("semantics"), "./jsfuncsblocking", "sem"},
 	} {
 		l, err := build.Lower(tg.dir, []string{tg.pattern})
 		if err != nil {
 			t.Fatalf("goesm %s: %v", tg.pattern, err)
 		}
-		if err := build.WriteDTS(out, l.Mods); err != nil {
+		if err := build.WriteDTS(filepath.Join(out, tg.to), l.Mods); err != nil {
 			t.Fatal(err)
 		}
 	}

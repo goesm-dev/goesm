@@ -1722,6 +1722,9 @@ export function native$reflect$makeFunc(t: Type, impl: (args: S<any>) => S<any>)
   const n = t.results.length;
   return (...a: any[]) => {
     const r = impl(sliceLit(a));
+    if ((r as unknown) instanceof Promise) {
+      plainPanic("reflect: MakeFunc of a function that blocks is not supported by goesm");
+    }
     if (n === 0) return undefined;
     const out = r!.$array.slice(r!.$offset, r!.$offset + r!.$length);
     return n === 1 ? out[0] : untuple(out);

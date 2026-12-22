@@ -231,7 +231,7 @@ func (p *Program) Facts() (digests map[*packages.Package][32]byte, ok bool) {
 						}
 					}
 				case *ast.RangeStmt:
-					if _, ok := info.TypeOf(n.X).Underlying().(*types.Signature); ok {
+					if _, ok := under(info.TypeOf(n.X)).(*types.Signature); ok {
 						_, where := at(n.Pos())
 						fmt.Fprintf(h, "range %s %v\n", where, p.RangeBlocks(info, n))
 					}
