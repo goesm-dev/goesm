@@ -188,7 +188,18 @@ var flowSteps = map[string]flowStep{
 	// From one of the types to the other, and new values that call the old
 	// one.
 	"wrap":             {from: "F", body: "y$k := $e", to: "$F(func(x $T) string { return y$k(x) })"},
-	"wrapGeneric":      {from: "F", decl: "func wg$k[T any](f func(T) string) func(T) string { return func(x T) string { return f(x) } }", to: "$F(wg$k($e))"},
+	"wrapLit":          {from: "F", decl: flowWrap, to: "w$k($e)"},
+	"wrapLitVar":       {from: "F", decl: flowWrap, body: "h$k := w$k($f)\nh$k = w$k(h$k)\nh$k = w$k($e)", to: "h$k"},
+	"wrapNested":       {from: "F", decl: flowWrap + "\nfunc ww$k(f $F) $F { g := w$k(f); return w$k(g) }\nvar _ = ww$k($f)", to: "ww$k($e)"},
+	"wrapKept":         {from: "F", decl: flowWrap + "\nvar kept$k []$F\nfunc wk$k(f $F) $F { kept$k = append(kept$k, w$k(f)); return w$k($f) }\nvar _ = wk$k($f)", body: "wk$k($e)", to: "kept$k[1]"},
+	"wrapLast":         {from: "F", decl: "var last$k $F\nfunc wl$k(f $F) $F { r := last$k; last$k = func(x $T) string { return f(x) }; return r }\nvar _ = wl$k($f)", body: "wl$k($e)", to: "wl$k($f)"},
+	"wrapOnce":         {from: "F", decl: "func wo$k(f $F) $F { return func(x $T) string { s := f(x); f = nil; return s } }\nvar _ = wo$k($f)", to: "wo$k($e)"},
+	"wrapLater":        {from: "F", decl: "func wf$k(f $F) func() $F { return func() $F { return func(x $T) string { return f(x) } } }\nvar _ = wf$k($f)", to: "wf$k($e)()"},
+	"wrapMethod":       {from: "F", decl: "type wm$k[T any] struct{ n int }\nfunc (w *wm$k[T]) wrap(f func(T) string) func(T) string { return func(x T) string { w.n++; return f(x) } }\nvar _ = new(wm$k[$T]).wrap($f)", body: "x$k := new(wm$k[$T])", to: "$F(x$k.wrap($e))"},
+	"wrapCallback":     {from: "F", decl: flowWrap + "\nfunc cb$k(get func() $F) $F { return func(x $T) string { return get()(x) } }", to: "cb$k(func() $F { return w$k($e) })"},
+	"wrapGo":           {from: "F", decl: flowWrap, body: "c$k := make(chan $F, 1)\ngo func(f $F) { c$k <- f }(w$k($e))\nv$k := <-c$k", to: "v$k"},
+	"wrapIface":        {from: "I", into: "F", decl: "func wi$k(i $I) $F { return func(x $T) string { return i.$M(x) } }\nvar _ = wi$k($f)", to: "wi$k($e)"},
+	"wrapGeneric":      {from: "F", decl: "func wg$k[T any](f func(T) string) func(T) string { return func(x T) string { return f(x) } }\nvar _ = wg$k[$T]($f)", to: "$F(wg$k($e))"},
 	"genericField":     {from: "F", decl: "type gf$k[T any] struct{ f func(T) string }\nfunc (g *gf$k[T]) set(f func(T) string) { g.f = f }", body: "x$k := gf$k[$T]{$f}\nx$k.set($e)", to: "$F(x$k.f)"},
 	"pointerMethod":    {from: "F", decl: "type pf$k func($T) string\nfunc (p *pf$k) set(f pf$k) { *p = f }", body: "v$k := pf$k($f)\nv$k.set(pf$k($e))", to: "$F(v$k)"},
 	"adapter":          {from: "F", into: "I", decl: "type ad$k func($T) string\nfunc (f ad$k) $M(x $T) string { return f(x) }", to: "$I(ad$k($e))"},
@@ -207,6 +218,7 @@ var flowSteps = map[string]flowStep{
 
 const (
 	flowSetter  = "type i$k interface{ set$k($V) }\ntype m$k struct{ n int; f $V }\nfunc (m *m$k) set$k(x $V) { m.f = x }\nfunc (m *m$k) get$k() $V { return m.f }"
+	flowWrap    = "func w$k(f $F) $F { return func(x $T) string { return f(x) } }\nvar _ = w$k($f)"
 	flowStructs = "type a$k struct{ f $V }\ntype b$k struct{ f $V }\nvar _ = a$k{$f}"
 )
 

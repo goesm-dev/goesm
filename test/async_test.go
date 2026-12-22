@@ -90,6 +90,15 @@ func TestAsyncStaysLocal(t *testing.T) {
 			syncStd: map[string][]string{"time": {"AfterFunc"}, "strings": {"FieldsSeq"}},
 		},
 		{
+			// What a function returns waits only where it was passed
+			// something that does.
+			program: "closures",
+			async:   []string{"first", "connect", "fetch", "forward", "pong", "slowly", "slowHead", "later", "main"},
+			sync: []string{"sum", "prepare", "settings", "serve", "area", "double", "head", "cached",
+				"both", "logged$sync", "lazy$sync", "counter$count$sync"},
+			syncStd: map[string][]string{"sync": {"OnceValue$sync", "Once$Do$sync"}},
+		},
+		{
 			// Go's engines read a RuneReader through their input
 			// interface: only the methods that take one may wait.
 			program: "regexpwait",

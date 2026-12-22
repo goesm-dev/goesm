@@ -100,7 +100,7 @@ func (fe *funcEmitter) child(w *writer, sig *types.Signature) *funcEmitter {
 	return &funcEmitter{
 		pe: fe.pe, info: fe.info, w: w, file: fe.file,
 		names: fe.names, used: fe.used, override: fe.override, tmpN: fe.tmpN,
-		tp: fe.tp, sig: sig, fieldLocals: fe.fieldLocals,
+		tp: fe.tp, sig: sig, fieldLocals: fe.fieldLocals, assume: fe.assume,
 	}
 }
 
@@ -679,7 +679,7 @@ func (fe *funcEmitter) funcLit(lit *ast.FuncLit) string {
 	w.indent = fe.w.indent + 1
 	c := fe.child(w, sig)
 	c.recoverTok = fe.pe.litRecoverTok(lit)
-	c.async = fe.pe.prog.LitAsync(lit)
+	c.async = fe.pe.prog.LitAsync(lit, fe.assume)
 	c.syncOnly = fe.pe.prog.SyncOnly(lit)
 	params := c.paramList(lit.Type.Params, nil)
 	c.funcBody(nil, lit.Type, lit.Body, sig)

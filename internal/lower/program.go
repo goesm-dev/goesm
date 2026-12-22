@@ -50,20 +50,23 @@ type Program struct {
 	async map[any]bool
 	// tracked, paramCalls and paramUses are the tracked parameters of
 	// declared functions, the calls through them and their uses; asyncA
-	// the functions that block even when their parameter uses do not, and
-	// cloned those that get a synchronous clone (paramsync.go).
+	// the functions that block even when their parameter uses do not, with
+	// the literals and range statements in these functions that do, and
+	// cloned the functions that get a synchronous clone (paramsync.go);
+	// hasBody are those whose Go body is lowered.
 	tracked    map[*types.Func]map[*types.Var]trackedVar
 	paramCalls map[*ast.CallExpr]paramCall
 	paramUses  map[*types.Func][]map[string]paramUse
-	asyncA     map[*types.Func]bool
+	asyncA     map[any]bool
 	cloned     map[*types.Func]bool
+	hasBody    map[*types.Func]bool
 	// nonEsc are the tracked function parameters that are only called,
 	// compared with nil or passed on as such parameters; argOnly the
 	// function literals, functions and method values only passed as them,
 	// which are not function values; sitesOf the static calls of each
-	// function, and unsited the functions also called elsewhere (in go
-	// statements and package variable initializers); localLits the local
-	// variables holding a literal only passed as them.
+	// function, and unsited the functions also called where no unit is
+	// scanned; localLits the local variables holding a literal only passed
+	// as them.
 	nonEsc    map[*types.Func]map[int]bool
 	argOnly   map[ast.Expr]bool
 	localLits map[*types.Var]*ast.FuncLit
@@ -76,7 +79,7 @@ type Program struct {
 	// (or, for package variables, because another package assigns them).
 	boxed map[*types.Var]bool
 	// funcVars are the function variables that only hold the functions
-	// listed (funcvars.go).
+	// listed (funcvars.go): *types.Func, *ast.FuncLit or *closure.
 	funcVars map[*types.Var][]any
 	// funcFieldStores are the declared functions stored in fields of
 	// funcVars, by the identifier that stores them (reach.go).
@@ -86,8 +89,17 @@ type Program struct {
 	heldFuncs map[*types.Var][]any
 	// containedFuncs are the function values that only function variables
 	// hold whose uses are known: no call of another function value calls
-	// them (funcvars.go).
+	// them (funcvars.go), unless it is one of the escaped closures of a
+	// function literal.
 	containedFuncs map[any]bool
+	escaped        map[*ast.FuncLit][]any
+	// closures are the function literals known by the calls that made them
+	// (closures.go).
+	closures map[closureKey]*closure
+	// newClosures are those that propagateClosures has not seen, and
+	// returned those that a run of a function returns itself.
+	newClosures []*closure
+	returned    map[*types.Func][]*closure
 	// ifaceVars are the interface variables that only hold values of the
 	// types listed (ifacevars.go).
 	ifaceVars map[*types.Var][]types.Type
@@ -106,6 +118,9 @@ type Program struct {
 	reflectWalk *reflectWalk
 
 	units []*unit
+	// initUnits are the initializers of package variables, which do not
+	// block by themselves (their key is the expression).
+	initUnits []*unit
 	// funcValues are the functions that can be called through a function
 	// value: function literals not called in place, and functions or
 	// methods referenced other than as the callee of a call.
@@ -140,8 +155,8 @@ type Program struct {
 	// goexits are the functions that may call runtime.Goexit.
 	goexits map[any]bool
 	// instArgs are the type arguments of the instantiations of each generic
-	// function; encls the declared function each call and range statement
-	// is in (see unit.encl).
+	// function; encls the declared function each call, function literal and
+	// range statement is in (see unit.encl).
 	instArgs map[*types.Func][]*types.TypeList
 	encls    map[ast.Node]*types.Func
 	// pullCalls are the calls of the next and stop functions of iter.Pull
@@ -364,7 +379,7 @@ func NewProgram(fset *token.FileSet, pkgs []*packages.Package, std map[*packages
 		tracked:    map[*types.Func]map[*types.Var]trackedVar{},
 		paramCalls: map[*ast.CallExpr]paramCall{},
 		paramUses:  map[*types.Func][]map[string]paramUse{},
-		asyncA:     map[*types.Func]bool{},
+		asyncA:     map[any]bool{},
 		boxed:      map[*types.Var]bool{},
 
 		ifaceImpls:   map[string][]ifaceImpl{},
@@ -539,8 +554,10 @@ type unit struct {
 	// sites are the static calls of declared functions, and paramDyn,
 	// paramFns and paramIface the calls through tracked parameters
 	// (paramsync.go); paramFns are the functions a tracked parameter of
-	// known values (funcvars.go) holds.
+	// known values (funcvars.go) holds. goSites are the static calls of go
+	// statements.
 	sites      []callSite
+	goSites    []callSite
 	paramDyn   []paramDyn
 	paramFns   []any
 	paramIface []ifaceCall
@@ -550,11 +567,47 @@ type unit struct {
 	encl *types.Func
 }
 
+// findEncls sets p.encls, p.syncOnly and p.hasBody, and finds the tracked
+// parameters of the declared functions.
+func (p *Program) findEncls() {
+	p.encls, p.hasBody = map[ast.Node]*types.Func{}, map[*types.Func]bool{}
+	for _, pkg := range p.Pkgs {
+		info := pkg.TypesInfo
+		for _, f := range pkg.Syntax {
+			for _, d := range f.Decls {
+				fd, ok := d.(*ast.FuncDecl)
+				if !ok || fd.Body == nil {
+					continue
+				}
+				fn := info.Defs[fd.Name].(*types.Func)
+				sync := natives.Sync(fn.FullName()) && p.std[pkg]
+				if sync {
+					p.syncOnly[fn] = true
+				}
+				ast.Inspect(fd.Body, func(n ast.Node) bool {
+					switch n.(type) {
+					case *ast.FuncLit, *ast.RangeStmt:
+						if sync {
+							p.syncOnly[n] = true
+						}
+						p.encls[n] = fn
+					case *ast.CallExpr:
+						p.encls[n] = fn
+					}
+					return true
+				})
+				p.hasBody[fn] = p.goBody(fn, fd)
+				p.trackParams(info, fn, fd)
+			}
+		}
+	}
+}
+
 func (p *Program) analyzeBlocking() {
 	p.findPullCalls()
 	p.usesPull = p.usesPullFuncs()
 	p.stdWritten = findStdWrites(p.Pkgs)
-	p.encls = map[ast.Node]*types.Func{}
+	p.findEncls()
 	p.reflects = p.findReflectUses()
 	p.findABI()
 	convs := p.findIfaceTypes()
@@ -585,27 +638,11 @@ func (p *Program) analyzeBlocking() {
 					}
 					fn := info.Defs[n.Name].(*types.Func)
 					encl = fn
-					if natives.Sync(fn.FullName()) && p.std[pkg] {
-						p.syncOnly[fn] = true
-						ast.Inspect(n.Body, func(m ast.Node) bool {
-							switch m := m.(type) {
-							case *ast.FuncLit:
-								p.syncOnly[m] = true
-							case *ast.RangeStmt:
-								p.syncOnly[m] = true
-							}
-							return true
-						})
-					}
-					p.trackParams(info, fn, n)
 					add(p.scanUnit(pkg, fn, fn.Signature(), n.Recv != nil, fn.Name(), n.Body), encl)
 				case *ast.FuncLit:
 					sig, _ := info.TypeOf(n).(*types.Signature)
 					add(p.scanUnit(pkg, n, sig, false, "", n.Body), encl)
-				case *ast.CallExpr:
-					p.encls[n] = encl
 				case *ast.RangeStmt:
-					p.encls[n] = encl
 					// A range-over-func body is the yield function passed
 					// to the iterator: its own unit, and a function value.
 					if sig, ok := under(info.TypeOf(n.X)).(*types.Signature); ok && sig.Params().Len() == 1 {
@@ -620,6 +657,13 @@ func (p *Program) analyzeBlocking() {
 		for _, f := range pkg.Syntax {
 			for _, d := range f.Decls {
 				inspect(d)
+				if gd, ok := d.(*ast.GenDecl); ok && gd.Tok == token.VAR {
+					for _, spec := range gd.Specs {
+						for _, x := range spec.(*ast.ValueSpec).Values {
+							p.initUnits = append(p.initUnits, p.scanUnit(pkg, x, nil, false, "", x))
+						}
+					}
+				}
 			}
 		}
 	}
@@ -675,6 +719,7 @@ func (p *Program) refineBlocking() {
 	init := map[any]ast.Node{}
 	for _, pkg := range p.Pkgs {
 		for _, in := range pkg.TypesInfo.InitOrder {
+			init[in.Rhs] = in.Rhs
 			ast.Inspect(in.Rhs, func(n ast.Node) bool {
 				switch n.(type) {
 				case *ast.FuncLit, *ast.RangeStmt:
@@ -714,7 +759,7 @@ func (p *Program) refineBlocking() {
 			p.reach()
 		}
 		async, asyncA := p.async, p.asyncA
-		p.async, p.asyncA = map[any]bool{}, map[*types.Func]bool{}
+		p.async, p.asyncA = map[any]bool{}, map[any]bool{}
 		for k, v := range async {
 			if fn, ok := k.(*types.Func); ok && p.leftOutFuncs[fn] {
 				continue // a stub
@@ -729,6 +774,7 @@ func (p *Program) refineBlocking() {
 			}
 		}
 		p.cloned = nil
+		p.resetClosures()
 		p.waitLocks, p.waitLockVals = map[*ast.CallExpr]*types.Func{}, map[*ast.SelectorExpr]*types.Func{}
 		p.propagateBlocking()
 		for p.findWaitLocks() {
@@ -761,14 +807,14 @@ func sameKeys[K comparable, V any](a, b map[K]V) bool {
 
 func (p *Program) propagateBlocking() {
 	for changed := true; changed; {
-		changed = false
+		changed = p.propagateClosures()
 		for _, u := range p.units {
 			if !p.async[u.key] && p.unitBlocks(u, p.units) {
 				p.async[u.key] = true
 				changed = true
 			}
-			if fn, ok := u.key.(*types.Func); ok && p.async[fn] && !p.asyncA[fn] && p.paramUses[fn] != nil && p.unitBlocksIn(u, p.units, fn) {
-				p.asyncA[fn] = true
+			if p.async[u.key] && !p.asyncA[u.key] && p.paramUses[u.encl] != nil && p.unitBlocksIn(u, p.units, u.encl) {
+				p.asyncA[u.key] = true
 				changed = true
 			}
 		}
@@ -1066,12 +1112,12 @@ func (p *Program) unitBlocksIn(u *unit, units []*unit, assume *types.Func) bool 
 		return true
 	}
 	for _, c := range u.callees {
-		if p.async[c] {
+		if p.blocksIn(c, assume) {
 			return true
 		}
 	}
 	for _, c := range u.varFns {
-		if p.async[c] && (p.live == nil || p.live(c)) {
+		if p.valueBlocks(c, assume) && p.valueLive(c) {
 			return true
 		}
 	}
@@ -1083,7 +1129,7 @@ func (p *Program) unitBlocksIn(u *unit, units []*unit, assume *types.Func) bool 
 	dynSigs, ifaceCalls := u.dynSigs, u.ifaceCalls
 	if assume == nil {
 		for _, c := range u.paramFns {
-			if p.async[c] && (p.live == nil || p.live(c)) {
+			if p.valueBlocks(c, nil) && p.valueLive(c) {
 				return true
 			}
 		}
@@ -1130,16 +1176,26 @@ func (p *Program) dynSigBlocks(s *types.Signature, u *unit, units []*unit) bool 
 
 // dynSigBlocker returns a blocking function value that a call of a function
 // value of signature s, in unit u, may call: the key of a unit (a
-// *types.Func or a function literal), the *ast.SelectorExpr of a Lock
-// method value that waits, or the ifaceCall of a method value of an
-// interface value; nil if there is none.
+// *types.Func or a function literal) or a closure of one, the
+// *ast.SelectorExpr of a Lock method value that waits, or the ifaceCall of a
+// method value of an interface value; nil if there is none.
 func (p *Program) dynSigBlocker(s *types.Signature, u *unit, units []*unit) any {
 	for _, o := range units {
 		if !p.async[o.key] || o.sig == nil || p.live != nil && !p.live(o.key) {
 			continue
 		}
-		if p.funcValues[o.key] && !p.containedFuncs[o.key] && p.valueSigMatch(s, u, o) {
-			return o.key
+		if p.funcValues[o.key] {
+			if !p.containedFuncs[o.key] {
+				if p.valueSigMatch(s, u, o) {
+					return o.key
+				}
+			} else if lit, ok := o.key.(*ast.FuncLit); ok {
+				for _, c := range p.escaped[lit] {
+					if p.valueBlocks(c, nil) && p.valueSigMatch(s, u, o) {
+						return c
+					}
+				}
+			}
 		}
 		// A method reached through a method expression value: the
 		// receiver is the first parameter (an interface for I.M).
@@ -1167,7 +1223,9 @@ func (p *Program) dynSigBlocker(s *types.Signature, u *unit, units []*unit) any 
 	return nil
 }
 
-func (p *Program) scanUnit(pkg *packages.Package, key any, sig *types.Signature, isMethod bool, name string, body *ast.BlockStmt) *unit {
+// scanUnit returns the unit key, whose code is body: the body of a function,
+// or the initializer of a package variable.
+func (p *Program) scanUnit(pkg *packages.Package, key any, sig *types.Signature, isMethod bool, name string, body ast.Node) *unit {
 	info := pkg.TypesInfo
 	u := &unit{key: key, sig: sig, isMethod: isMethod, name: name}
 	var inGo map[*ast.CallExpr]bool
@@ -1247,6 +1305,9 @@ func isSyncPkg(pkg *packages.Package) bool { return pkg.PkgPath == "sync" }
 
 func (p *Program) classifyCall(info *types.Info, call *ast.CallExpr, u *unit, isGo bool) {
 	if isGo {
+		if fn := staticCallee(info, call); fn != nil {
+			u.goSites = append(u.goSites, callSite{call, fn, info})
+		}
 		return
 	}
 	if p.waitLocks[call] != nil || p.pullCalls[call] {
@@ -1303,7 +1364,9 @@ func (p *Program) classifyFunc(info *types.Info, fun ast.Expr, u *unit) {
 			}
 		}
 	case *ast.CallExpr: // a call of the function a call returns
-		if p.classifyVar(resultVar(info, f, 0, 1), u) {
+		fns, known := p.resultValues(info, f, 0, 1)
+		u.varFns = append(u.varFns, fns...)
+		if known {
 			return
 		}
 	case *ast.SelectorExpr:
@@ -1623,8 +1686,9 @@ func (p *Program) CallBlocksIn(info *types.Info, call *ast.CallExpr, assume *typ
 // CallAlwaysAsync reports whether a call that may block is always of an
 // async function, which returns a Promise: a call of a declared function or
 // method, or a waiting lock. A call of a function value or an interface
-// method may be of a function that is not async.
-func (p *Program) CallAlwaysAsync(info *types.Info, call *ast.CallExpr) bool {
+// method may be of a function that is not async. assume is as for
+// CallBlocksIn.
+func (p *Program) CallAlwaysAsync(info *types.Info, call *ast.CallExpr, assume *types.Func) bool {
 	if p.pullCalls[call] {
 		return false // Pull's next and stop do not switch for a generator
 	}
@@ -1634,12 +1698,12 @@ func (p *Program) CallAlwaysAsync(info *types.Info, call *ast.CallExpr) bool {
 		return true
 	}
 	for _, c := range u.callees {
-		if p.async[c] && !p.syncOnly[c] {
+		if p.blocksIn(c, assume) && !p.syncOnly[c] {
 			return true
 		}
 	}
 	for _, s := range u.sites {
-		if p.siteBlocks(s, nil) {
+		if p.siteBlocks(s, assume) {
 			return true
 		}
 	}
@@ -1647,11 +1711,11 @@ func (p *Program) CallAlwaysAsync(info *types.Info, call *ast.CallExpr) bool {
 }
 
 // RangeBlocks reports whether a range-over-func statement's call of its
-// iterator may block (and must be awaited).
-func (p *Program) RangeBlocks(info *types.Info, s *ast.RangeStmt) bool {
+// iterator may block (and must be awaited). assume is as for CallBlocksIn.
+func (p *Program) RangeBlocks(info *types.Info, s *ast.RangeStmt, assume *types.Func) bool {
 	u := &unit{encl: p.encls[s]}
 	p.classifyFunc(info, s.X, u)
-	return p.unitBlocks(u, p.units)
+	return p.unitBlocksIn(u, p.units, assume)
 }
 
 // Recovers reports whether the body of the declared function fn (an
@@ -1690,12 +1754,17 @@ func (p *Program) Recovers(fn *types.Func) bool {
 	return p.recovers[fn]
 }
 
-// LitAsync reports whether a function literal may block.
-func (p *Program) LitAsync(lit *ast.FuncLit) bool { return p.async[lit] }
+// LitAsync reports whether a function literal may block. assume is as for
+// CallBlocksIn.
+func (p *Program) LitAsync(lit *ast.FuncLit, assume *types.Func) bool {
+	return p.blocksIn(lit, assume)
+}
 
 // RangeBodyAsync reports whether the body of a range-over-func loop (its
-// yield function) may block.
-func (p *Program) RangeBodyAsync(s *ast.RangeStmt) bool { return p.async[s] }
+// yield function) may block. assume is as for CallBlocksIn.
+func (p *Program) RangeBodyAsync(s *ast.RangeStmt, assume *types.Func) bool {
+	return p.blocksIn(s, assume)
+}
 
 // IsAsync reports whether the function declared by fn may block.
 func (p *Program) IsAsync(fn *types.Func) bool { return p.async[fn.Origin()] }

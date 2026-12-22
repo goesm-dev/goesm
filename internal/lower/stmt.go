@@ -1376,7 +1376,7 @@ func isBlank(e ast.Expr) bool {
 // the body panicked, and returning normally after recovering a body panic.
 func (fe *funcEmitter) rangeFunc(s *ast.RangeStmt, label string, sig *types.Signature) {
 	w := fe.w
-	async := fe.pe.prog.RangeBodyAsync(s)
+	async := fe.pe.prog.RangeBodyAsync(s, fe.assume)
 	branches, exits, ok := fe.rangeFuncBranches(s, label, async)
 	if !ok {
 		return
@@ -1410,7 +1410,7 @@ func (fe *funcEmitter) rangeFunc(s *ast.RangeStmt, label string, sig *types.Sign
 	if async {
 		call = fmt.Sprintf("%s(async (%s): Promise<boolean> => {", iter, strings.Join(decls, ", "))
 	}
-	awaited := async || fe.pe.prog.RangeBlocks(fe.info, s)
+	awaited := async || fe.pe.prog.RangeBlocks(fe.info, s, fe.assume)
 	if awaited {
 		call = "await " + call
 	}
@@ -2049,7 +2049,7 @@ func (fe *funcEmitter) passThrough(s *ast.ReturnStmt) bool {
 		return false
 	}
 	call, ok := unparen(s.Results[0]).(*ast.CallExpr)
-	if !ok || fe.async && !fe.pe.prog.CallAlwaysAsync(fe.info, call) || !fe.async && fe.callBlocks(call) {
+	if !ok || fe.async && !fe.pe.prog.CallAlwaysAsync(fe.info, call, fe.assume) || !fe.async && fe.callBlocks(call) {
 		return false
 	}
 	tt := fe.info.TypeOf(call).(*types.Tuple)

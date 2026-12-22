@@ -4,6 +4,7 @@ import (
 	"go/ast"
 	"go/token"
 	"go/types"
+	"slices"
 )
 
 // Blocking that depends on the arguments. The blocking analysis resolves a
@@ -26,10 +27,13 @@ import (
 // the used parameters do not block (a *fmt.pp passed as an io.Writer, a
 // function that does not block passed as a func()), calls a synchronous
 // clone of it, name$sync, instead. The clone is the function lowered with
-// those uses, and the calls passing its parameters on, synchronous.
+// those uses, and the calls passing its parameters on, synchronous. The
+// function literals in the function use its parameters too: the clone has
+// its own, also when the function itself does not block but returns one
+// (closures.go).
 
-// A callSite is a static call of a declared, non-generic function or
-// method.
+// A callSite is a static call of a declared function or method; fn is the
+// generic one for a call of an instance.
 type callSite struct {
 	call *ast.CallExpr
 	fn   *types.Func
@@ -70,11 +74,11 @@ type trackedVar struct {
 	via types.Type
 }
 
-// staticCallee returns the declared, non-generic function or method (of a
-// concrete type) call calls, or nil.
+// staticCallee returns the declared function or method (of a concrete type)
+// call calls, the generic one for a call of an instance, or nil.
 func staticCallee(info *types.Info, call *ast.CallExpr) *types.Func {
 	var fn *types.Func
-	switch f := unparen(call.Fun).(type) {
+	switch f := unparen(funcIdent(unparen(call.Fun))).(type) {
 	case *ast.Ident:
 		fn, _ = info.Uses[f].(*types.Func)
 	case *ast.SelectorExpr:
@@ -87,24 +91,17 @@ func staticCallee(info *types.Info, call *ast.CallExpr) *types.Func {
 			fn, _ = info.Uses[f.Sel].(*types.Func)
 		}
 	}
-	if fn == nil || fn.Origin() != fn {
+	if fn == nil || abstractMethod(fn) {
 		return nil
 	}
-	sig := fn.Signature()
-	if r := sig.Recv(); r != nil && isIface(r.Type()) {
-		return nil
-	}
-	if sig.TypeParams().Len() > 0 || sig.RecvTypeParams().Len() > 0 {
-		return nil
-	}
-	return fn
+	return fn.Origin()
 }
 
 // trackParams finds the tracked parameters of fn, declared by fd, and the
 // calls through them in its body.
 func (p *Program) trackParams(info *types.Info, fn *types.Func, fd *ast.FuncDecl) {
 	sig := fn.Signature()
-	if sig.TypeParams().Len() > 0 || sig.RecvTypeParams().Len() > 0 || p.syncOnly[fn] {
+	if p.syncOnly[fn] {
 		return
 	}
 	n := sig.Params().Len()
@@ -137,7 +134,7 @@ func (p *Program) trackParams(info *types.Info, fn *types.Func, fd *ast.FuncDecl
 	}
 	alias := func(def *ast.Ident, t trackedVar, to types.Type) {
 		if v, ok := info.Defs[def].(*types.Var); ok && isIface(to) {
-			if _, isTP := types.Unalias(to).(*types.TypeParam); !isTP {
+			if !hasTypeParam(to) {
 				tracked[v] = trackedVar{t.idx, to}
 			}
 		}
@@ -167,7 +164,7 @@ func (p *Program) trackParams(info *types.Info, fn *types.Func, fd *ast.FuncDecl
 			for _, c := range n.Body.List {
 				cc := c.(*ast.CaseClause)
 				if v, ok := info.Implicits[cc].(*types.Var); ok && len(cc.List) == 1 && isIface(v.Type()) {
-					if _, isTP := types.Unalias(v.Type()).(*types.TypeParam); !isTP {
+					if !hasTypeParam(v.Type()) {
 						tracked[v] = trackedVar{t.idx, v.Type()}
 					}
 				}
@@ -185,7 +182,12 @@ func (p *Program) trackParams(info *types.Info, fn *types.Func, fd *ast.FuncDecl
 	ast.Inspect(fd.Body, func(n ast.Node) bool {
 		switch n := n.(type) {
 		case *ast.AssignStmt: // := records a variable it redeclares as a use
-			for _, l := range n.Lhs {
+			for i, l := range n.Lhs {
+				if len(n.Lhs) == len(n.Rhs) {
+					if _, isNil := info.Uses[identOf(n.Rhs[i])].(*types.Nil); isNil {
+						continue // it holds the argument or nothing
+					}
+				}
 				drop(l)
 			}
 		case *ast.RangeStmt:
@@ -206,8 +208,6 @@ func (p *Program) trackParams(info *types.Info, fn *types.Func, fd *ast.FuncDecl
 	p.tracked[fn] = tracked
 	ast.Inspect(fd.Body, func(n ast.Node) bool {
 		switch n := n.(type) {
-		case *ast.FuncLit:
-			return false // its own unit
 		case *ast.CallExpr:
 			switch f := unparen(n.Fun).(type) {
 			case *ast.Ident:
@@ -261,12 +261,12 @@ func (p *Program) findParamUses() {
 	for changed := true; changed; {
 		changed = false
 		for _, u := range p.units {
-			fn, ok := u.key.(*types.Func)
+			fn := u.encl
 			tracked := p.tracked[fn]
-			if !ok || tracked == nil {
+			if tracked == nil {
 				continue
 			}
-			for _, s := range u.sites {
+			for _, s := range append(u.sites[:len(u.sites):len(u.sites)], u.goSites...) {
 				for k, us := range p.paramUses[s.fn] {
 					if len(us) == 0 {
 						continue
@@ -314,16 +314,19 @@ func siteArg(s callSite, k int) ast.Expr {
 }
 
 // siteBlocks reports whether call site s blocks. In the clone of assume,
-// assume's tracked parameters do not block when passed on. Once the clones
-// are settled (cloned is set), a call of a function that blocks is
-// synchronous only when the function has a clone.
+// assume's tracked parameters do not block when passed on.
 func (p *Program) siteBlocks(s callSite, assume *types.Func) bool {
-	c := s.fn
-	if !p.async[c] || p.syncOnly[c] {
-		return false
-	}
-	uses := p.paramUses[c]
-	if uses == nil || p.asyncA[c] || p.cloned != nil && !p.cloned[c] {
+	return p.async[s.fn] && !p.syncOnly[s.fn] && p.siteWaits(s, assume)
+}
+
+// siteWaits reports whether call site s, in the clone of assume or anywhere
+// else if assume is nil, cannot call the synchronous clone of its function:
+// an argument may block, or the function blocks whatever it is passed. Once
+// the clones are settled (cloned is set), a function without one is called
+// itself.
+func (p *Program) siteWaits(s callSite, assume *types.Func) bool {
+	uses := p.paramUses[s.fn]
+	if uses == nil || p.asyncA[s.fn] || p.syncOnly[s.fn] || p.cloned != nil && !p.cloned[s.fn] {
 		return true
 	}
 	for k, us := range uses {
@@ -346,10 +349,7 @@ func (p *Program) SyncClone(info *types.Info, call *ast.CallExpr, assume *types.
 		return false
 	}
 	fn := staticCallee(info, call)
-	if fn == nil || !p.cloned[fn] {
-		return false
-	}
-	return !p.siteBlocks(callSite{call, fn, info}, assume)
+	return fn != nil && p.cloned[fn] && !p.siteWaits(callSite{call, fn, info}, assume)
 }
 
 // HasClone reports whether fn has a synchronous clone.
@@ -377,7 +377,7 @@ func (p *Program) argBlocks(info *types.Info, arg ast.Expr, us map[string]paramU
 		if ts, ok := p.knownTypes(info, e); ok {
 			for _, u := range us {
 				if u.m == nil {
-					if p.funcArgBlocks(info, e) {
+					if p.funcArgBlocks(info, e, assume) {
 						return true
 					}
 				} else if p.typesCallBlocks(ts, u.m, u.via) {
@@ -389,7 +389,7 @@ func (p *Program) argBlocks(info *types.Info, arg ast.Expr, us map[string]paramU
 	}
 	for _, u := range us {
 		if u.m == nil {
-			if p.funcArgBlocks(info, e) {
+			if p.funcArgBlocks(info, e, assume) {
 				return true
 			}
 			continue
@@ -423,18 +423,19 @@ func (p *Program) argBlocks(info *types.Info, arg ast.Expr, us map[string]paramU
 	return false
 }
 
-// funcArgBlocks reports whether calling the function value e may block.
-func (p *Program) funcArgBlocks(info *types.Info, e ast.Expr) bool {
-	return p.funcArgBlocker(info, e) != nil
+// funcArgBlocks reports whether calling the function value e may block, in
+// the clone of assume if that is not nil.
+func (p *Program) funcArgBlocks(info *types.Info, e ast.Expr, assume *types.Func) bool {
+	return p.funcArgBlocker(info, e, assume) != nil
 }
 
 // funcArgBlocker returns what makes calling the function value e block:
-// the blocking function or literal it is, the blocking method its method
+// the blocking function or closure it is, the blocking method its method
 // value calls, or e itself when the function is not known; nil if calling
 // it does not block.
-func (p *Program) funcArgBlocker(info *types.Info, e ast.Expr) any {
+func (p *Program) funcArgBlocker(info *types.Info, e ast.Expr, assume *types.Func) any {
 	key := func(k any) any {
-		if p.async[k] {
+		if p.blocksIn(k, assume) {
 			return k
 		}
 		return nil
@@ -454,7 +455,7 @@ func (p *Program) funcArgBlocker(info *types.Info, e ast.Expr) any {
 			}
 		}
 	case *ast.SelectorExpr:
-		if sel, ok := info.Selections[f]; ok {
+		if sel, ok := info.Selections[f]; ok && sel.Kind() != types.FieldVal {
 			fn, _ := sel.Obj().(*types.Func)
 			if sel.Kind() != types.MethodVal || fn == nil || p.waitLockVals[f] != nil {
 				return e
@@ -471,36 +472,57 @@ func (p *Program) funcArgBlocker(info *types.Info, e ast.Expr) any {
 			return key(fn)
 		}
 	}
-	return e
+	fns, ok := p.knownValues(info, e)
+	if !ok {
+		return e
+	}
+	for _, f := range fns {
+		if p.valueLive(f) && p.valueBlocks(f, assume) {
+			return f
+		}
+	}
+	return nil
 }
 
 // findClones settles which functions get a synchronous clone: those some
-// call (in a function or literal, or in another clone) can use.
+// call (in a function or literal, in a package variable initializer or in
+// another clone) can use, if it makes a difference.
 func (p *Program) findClones() {
 	cloned := map[*types.Func]bool{}
-	byFunc := map[*types.Func]*unit{}
+	byFunc := map[*types.Func][]*unit{} // with the literals in the function
 	var work []*types.Func
+	closures := map[*types.Func]bool{}
 	visit := func(u *unit, assume *types.Func) {
 		for _, s := range u.sites {
 			c := s.fn
-			if !cloned[c] && p.async[c] && p.paramUses[c] != nil && !p.asyncA[c] && byFunc[c] != nil && !p.siteBlocks(s, assume) {
+			if cloned[c] || p.paramUses[c] == nil || p.asyncA[c] || !p.hasBody[c] {
+				continue
+			}
+			makes, ok := closures[c]
+			if !ok {
+				makes = p.makesClosures(c)
+				closures[c] = makes
+			}
+			if (makes || p.async[c]) && !p.siteWaits(s, assume) {
 				cloned[c] = true
 				work = append(work, c)
 			}
 		}
 	}
 	for _, u := range p.units {
-		if fn, ok := u.key.(*types.Func); ok {
-			byFunc[fn] = u
+		if u.encl != nil {
+			byFunc[u.encl] = append(byFunc[u.encl], u)
 		}
 	}
-	for _, u := range p.units {
+	for _, u := range append(p.units[:len(p.units):len(p.units)], p.initUnits...) {
 		visit(u, nil)
 	}
 	for len(work) > 0 {
 		fn := work[len(work)-1]
 		work = work[:len(work)-1]
-		visit(byFunc[fn], fn)
+		for _, u := range byFunc[fn] {
+			visit(u, fn)
+		}
 	}
 	p.cloned = cloned
 }
@@ -529,12 +551,10 @@ type paramKey struct {
 	idx int
 }
 
-// A siteRef is a static call site, the unit it is in, and the declared
-// function whose body it is directly in, nil in a literal.
+// A siteRef is a static call site and the unit it is in.
 type siteRef struct {
-	s     callSite
-	unit  *unit
-	owner *types.Func
+	s    callSite
+	unit *unit
 }
 
 // findNonEscaping finds the function parameters that do not escape (see
@@ -545,10 +565,9 @@ func (p *Program) findNonEscaping() {
 	p.sitesOf = map[*types.Func][]siteRef{}
 	p.unsited = map[*types.Func]bool{}
 	sited := map[*ast.CallExpr]bool{}
-	for _, u := range p.units {
-		owner, _ := u.key.(*types.Func)
-		for _, s := range u.sites {
-			p.sitesOf[s.fn] = append(p.sitesOf[s.fn], siteRef{s, u, owner})
+	for _, u := range append(p.units[:len(p.units):len(p.units)], p.initUnits...) {
+		for _, s := range append(u.sites[:len(u.sites):len(u.sites)], u.goSites...) {
+			p.sitesOf[s.fn] = append(p.sitesOf[s.fn], siteRef{s, u})
 			sited[s.call] = true
 		}
 	}
@@ -583,12 +602,8 @@ func (p *Program) findNonEscaping() {
 					continue
 				}
 				var stack []ast.Node
-				lits := 0
 				ast.Inspect(fd.Body, func(n ast.Node) bool {
 					if n == nil {
-						if _, ok := stack[len(stack)-1].(*ast.FuncLit); ok {
-							lits--
-						}
 						stack = stack[:len(stack)-1]
 						return true
 					}
@@ -597,21 +612,20 @@ func (p *Program) findNonEscaping() {
 						parent = stack[len(stack)-1]
 					}
 					stack = append(stack, n)
-					switch n := n.(type) {
-					case *ast.FuncLit:
-						lits++
-					case *ast.Ident:
+					if n, ok := n.(*ast.Ident); ok {
 						v, _ := info.Uses[n].(*types.Var)
 						idx, ok := params[v]
 						if !ok {
-							break
+							return true
 						}
 						k := paramKey{fn, idx}
-						if lits > 0 || parent == nil {
-							esc[k] = true
-							break
-						}
 						switch par := parent.(type) {
+						case *ast.AssignStmt:
+							// Of nil (trackParams), or the parameter to
+							// another variable.
+							if !slices.Contains(par.Lhs, ast.Expr(n)) {
+								esc[k] = true
+							}
 						case *ast.CallExpr:
 							if par.Fun == n {
 								break
@@ -791,8 +805,7 @@ func (p *Program) trackedFuncParam(fn *types.Func, j int) bool {
 
 // dynCallable reports whether fn may be called other than at its static
 // call sites (sitesOf): by a call that does not name it (findUnseen),
-// through a //go:linkname pull, or from a go statement or package variable
-// initializer.
+// or through a //go:linkname pull.
 func (p *Program) dynCallable(fn *types.Func) bool {
 	if p.unseen[fn] || p.unsited[fn] {
 		return true
@@ -840,31 +853,41 @@ func (p *Program) paramBlocker(fn *types.Func, idx int, sig *types.Signature, se
 			case *types.Nil:
 				continue
 			case *types.Func:
-				if b := p.funcArgBlocker(r.s.info, e); b != nil {
+				if b := p.funcArgBlocker(r.s.info, e, nil); b != nil {
 					return b
 				}
 				continue
 			case *types.Var:
 				if p.localLits[obj] != nil {
-					if b := p.funcArgBlocker(r.s.info, e); b != nil {
+					if b := p.funcArgBlocker(r.s.info, e, nil); b != nil {
 						return b
 					}
 					continue
 				}
-				if t, ok := p.tracked[r.owner][obj]; ok && r.owner != nil && p.nonEsc[r.owner][t.idx] && t.via == nil {
-					if b := p.paramBlocker(r.owner, t.idx, sig, seen); b != nil {
-						return b
+				if in := r.unit.encl; in != nil {
+					if t, ok := p.tracked[in][obj]; ok && p.nonEsc[in][t.idx] && t.via == nil {
+						if b := p.paramBlocker(in, t.idx, sig, seen); b != nil {
+							return b
+						}
+						continue
 					}
-					continue
 				}
 			}
 		case *ast.FuncLit, *ast.SelectorExpr:
 			if p.argOnly[e] {
-				if b := p.funcArgBlocker(r.s.info, e); b != nil {
+				if b := p.funcArgBlocker(r.s.info, e, nil); b != nil {
 					return b
 				}
 				continue
 			}
+		}
+		if fns, ok := p.knownValues(r.s.info, arg); ok {
+			for _, f := range fns {
+				if p.valueLive(f) && p.valueBlocks(f, nil) {
+					return f
+				}
+			}
+			continue
 		}
 		if b := p.dynSigBlocker(sig, &unit{encl: r.unit.encl}, p.units); b != nil {
 			return b

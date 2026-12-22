@@ -4,7 +4,6 @@ import (
 	"go/ast"
 	"go/token"
 	"go/types"
-	"sort"
 )
 
 // Function variables with known values. A call through a function value is
@@ -29,7 +28,7 @@ import (
 // p.funcFieldStores.
 func (p *Program) findFuncVars(flow *valueFlow) {
 	vals := map[*types.Var][]any{}
-	deps := map[*types.Var][]*types.Var{}
+	deps := map[*types.Var][]funcDep{}
 	bad := map[*types.Var]bool{}
 	fieldStores := map[*ast.Ident]*types.Var{}
 	// stored are the values that vals and deps have for a variable whose
@@ -45,22 +44,22 @@ func (p *Program) findFuncVars(flow *valueFlow) {
 				continue
 			}
 		}
-		dep := func(w *types.Var) {
-			if w == nil {
+		dep := func(d funcDep) {
+			if d.v == nil {
 				bad[v] = true
 			} else {
-				deps[v] = append(deps[v], w)
+				deps[v] = append(deps[v], d)
 			}
 		}
 		for _, w := range flow.copies[v] {
-			dep(w)
+			dep(funcDep{v: w, foreign: true})
 		}
 		for _, s := range flow.stores[v] {
 			x := funcExpr(s.info, s.x)
 			if call, ok := x.(*ast.CallExpr); ok {
 				w := resultVar(s.info, call, s.i, s.n)
 				stored[storedValue{call, s.i}] = w != nil
-				dep(w)
+				dep(funcDep{v: w, call: call, info: s.info})
 				continue
 			}
 			if s.n > 1 {
@@ -69,7 +68,7 @@ func (p *Program) findFuncVars(flow *valueFlow) {
 			}
 			if lit, ok := x.(*ast.FuncLit); ok {
 				stored[storedValue{x, 0}] = true
-				vals[v] = append(vals[v], lit)
+				vals[v] = append(vals[v], p.litValue(lit))
 				continue
 			}
 			id := identOf(x)
@@ -92,7 +91,7 @@ func (p *Program) findFuncVars(flow *valueFlow) {
 			default:
 				w := p.varOf(s.info, x)
 				stored[storedValue{x, 0}] = w != nil
-				dep(w)
+				dep(funcDep{v: w})
 			}
 		}
 	}
@@ -105,7 +104,7 @@ func (p *Program) findFuncVars(flow *valueFlow) {
 				continue
 			}
 			for _, d := range deps[v] {
-				if bad[d] || !flow.known(d) {
+				if bad[d.v] || !flow.known(d.v) {
 					bad[v] = true
 					changed = true
 					break
@@ -114,13 +113,20 @@ func (p *Program) findFuncVars(flow *valueFlow) {
 		}
 	}
 	// The values of a variable flow into the variables depending on it. held
-	// also has the variables that hold other values than these.
+	// also has the variables that hold other values than these. The closures
+	// of a run of a function are such only in the variables of that run.
 	held := map[*types.Var]map[any]bool{}
+	in := func(v *types.Var, f any) any {
+		if c, ok := f.(*closure); ok && c.home != flow.owner[v] {
+			return p.foreignValue(f)
+		}
+		return f
+	}
 	for v := range flow.declared {
 		if isSignature(v.Type()) && !flow.open[v] {
 			set := map[any]bool{}
 			for _, f := range vals[v] {
-				set[f] = true
+				set[in(v, f)] = true
 			}
 			held[v] = set
 		}
@@ -129,8 +135,14 @@ func (p *Program) findFuncVars(flow *valueFlow) {
 		changed = false
 		for v, set := range held {
 			for _, d := range deps[v] {
-				for f := range held[d] {
-					if !set[f] {
+				for f := range held[d.v] {
+					switch {
+					case d.call != nil:
+						f = p.resultValue(d.info, d.call, f)
+					case d.foreign:
+						f = p.foreignValue(f)
+					}
+					if f = in(v, f); !set[f] {
 						set[f] = true
 						changed = true
 					}
@@ -138,61 +150,56 @@ func (p *Program) findFuncVars(flow *valueFlow) {
 			}
 		}
 	}
-	p.containedFuncs = p.findContainedFuncs(flow, held, stored)
-	resolved := map[*types.Var]map[any]bool{}
-	p.heldFuncs = map[*types.Var][]any{}
+	escapes := p.findContainedFuncs(flow, held, stored)
+	p.funcVars, p.heldFuncs = map[*types.Var][]any{}, map[*types.Var][]any{}
+	p.returned = map[*types.Func][]*closure{}
 	for v, set := range held {
-		if !bad[v] {
-			resolved[v] = set
-			continue
-		}
-		for f := range set {
-			if p.containedFuncs[f] {
-				p.heldFuncs[v] = append(p.heldFuncs[v], f)
-			}
-		}
-		sort.Slice(p.heldFuncs[v], func(i, j int) bool { return funcPos(p.heldFuncs[v][i]) < funcPos(p.heldFuncs[v][j]) })
-	}
-	p.funcFieldStores = map[*ast.Ident]*types.Var{}
-	for id, v := range fieldStores {
-		if resolved[v] != nil {
-			p.funcFieldStores[id] = v
-		}
-	}
-	p.funcVars = map[*types.Var][]any{}
-	for v, set := range resolved {
 		var fns []any
-		seen := map[any]bool{}
-		for _, f := range vals[v] {
-			if !seen[f] {
-				seen[f] = true
+		for f := range set {
+			if c, ok := f.(*closure); ok && c.home != nil && isResult(c.home, v) {
+				p.returned[c.home] = append(p.returned[c.home], c)
+			}
+			// A call through a variable with other values reaches the
+			// functions that escape by their type.
+			if !bad[v] || !escapes[valueFunc(f)] && !escapes[p.foreignValue(f)] {
 				fns = append(fns, f)
 			}
 		}
-		// Values from deps, in a stable order: by the order the variables
-		// they came from were stored.
-		var walk func(d *types.Var, visited map[*types.Var]bool)
-		walk = func(d *types.Var, visited map[*types.Var]bool) {
-			if visited[d] {
-				return
-			}
-			visited[d] = true
-			for _, f := range vals[d] {
-				if set[f] && !seen[f] {
-					seen[f] = true
-					fns = append(fns, f)
-				}
-			}
-			for _, dd := range deps[d] {
-				walk(dd, visited)
-			}
+		sortValues(fns)
+		if bad[v] {
+			p.heldFuncs[v] = fns
+		} else {
+			p.funcVars[v] = fns
 		}
-		visited := map[*types.Var]bool{v: true}
-		for _, d := range deps[v] {
-			walk(d, visited)
-		}
-		p.funcVars[v] = fns
 	}
+	p.funcFieldStores = map[*ast.Ident]*types.Var{}
+	for id, v := range fieldStores {
+		if _, ok := p.funcVars[v]; ok {
+			p.funcFieldStores[id] = v
+		}
+	}
+}
+
+// isResult reports whether v is a result of fn.
+func isResult(fn *types.Func, v *types.Var) bool {
+	res := fn.Signature().Results()
+	for i := 0; i < res.Len(); i++ {
+		if res.At(i) == v {
+			return true
+		}
+	}
+	return false
+}
+
+// A funcDep is a variable whose values, or the call of a function whose
+// result variable's values, are stored in another variable.
+type funcDep struct {
+	v    *types.Var
+	call *ast.CallExpr
+	info *types.Info
+	// foreign is set if the values may come from another run of the
+	// function around the variable.
+	foreign bool
 }
 
 // A storedValue is the value of x, or result i of the call x, that a
@@ -200,15 +207,6 @@ func (p *Program) findFuncVars(flow *valueFlow) {
 type storedValue struct {
 	x ast.Expr
 	i int
-}
-
-// funcPos returns the position of a function value: a function literal or a
-// declared function.
-func funcPos(f any) token.Pos {
-	if fn, ok := f.(*types.Func); ok {
-		return fn.Pos()
-	}
-	return f.(ast.Node).Pos()
 }
 
 // funcExpr returns the expression whose function value x is: x without
@@ -243,8 +241,8 @@ func (p *Program) funcKnown(info *types.Info, x ast.Expr, id *ast.Ident, fn *typ
 	return !abstractMethod(fn) && !(fn.Pkg() != nil && fn.Pkg().Path() == "sync" && isLock(fn.Name()))
 }
 
-// findContainedFuncs returns the function values that no call of an unknown
-// function value can call (dynSigBlocks): each use of them as a value
+// findContainedFuncs sets p.containedFuncs, the function values that no call
+// of an unknown function value can call (dynSigBlocks): each use of them as a value
 // stores them in a function variable whose uses the analysis sees (held),
 // and each use of such a variable that holds them is a call of it, a store
 // of it in another such variable, an assignment to it or a comparison with
@@ -255,7 +253,9 @@ func (p *Program) funcKnown(info *types.Info, x ast.Expr, id *ast.Ident, fn *typ
 // unknown functions too may call them besides those of its type
 // (heldFuncs). The variables that code the analysis does not follow reads
 // leak their values (valueFlow.leaks): the exported fields that reflection
-// reads, among them. stored are the values stored in function variables.
+// reads, among them. A literal that only escapes as the closures of some
+// calls is contained, and p.escaped has these. stored are the values stored
+// in function variables. The result has all that escape.
 func (p *Program) findContainedFuncs(flow *valueFlow, held map[*types.Var]map[any]bool, stored map[storedValue]bool) map[any]bool {
 	escapes := map[any]bool{}
 	leaks := map[*types.Var]bool{}
@@ -311,14 +311,19 @@ func (p *Program) findContainedFuncs(flow *valueFlow, held map[*types.Var]map[an
 						called(n.Fun)
 						// The call of a function whose function results are
 						// known gives those results.
-						if t, ok := info.TypeOf(n).(*types.Tuple); ok {
-							for i := 0; i < t.Len(); i++ {
-								if !stored[storedValue{n, i}] {
-									leak(resultVar(info, n, i, t.Len()))
+						leakResult := func(i, of int) {
+							if v := resultVar(info, n, i, of); v != nil && !stored[storedValue{n, i}] {
+								for f := range held[v] {
+									escapes[p.foreignValue(p.resultValue(info, n, f))] = true
 								}
 							}
-						} else if !skip[n] && !known(n) {
-							leak(resultVar(info, n, 0, 1))
+						}
+						if t, ok := info.TypeOf(n).(*types.Tuple); ok {
+							for i := 0; i < t.Len(); i++ {
+								leakResult(i, t.Len())
+							}
+						} else if !skip[n] {
+							leakResult(0, 1)
 						}
 					case *ast.RangeStmt:
 						if isSignature(info.TypeOf(n.X)) {
@@ -376,17 +381,25 @@ func (p *Program) findContainedFuncs(flow *valueFlow, held map[*types.Var]map[an
 		}
 	}
 	for v := range leaks {
-		for fn := range held[v] {
-			escapes[fn] = true
+		for f := range held[v] {
+			escapes[p.foreignValue(f)] = true
 		}
 	}
-	contained := map[any]bool{}
+	p.containedFuncs, p.escaped = map[any]bool{}, map[*ast.FuncLit][]any{}
 	for _, set := range held {
-		for fn := range set {
-			if !escapes[fn] {
-				contained[fn] = true
+		for f := range set {
+			if fn := valueFunc(f); !escapes[fn] {
+				p.containedFuncs[fn] = true
 			}
 		}
 	}
-	return contained
+	for f := range escapes {
+		if c, ok := f.(*closure); ok {
+			p.escaped[c.lit] = append(p.escaped[c.lit], c)
+		}
+	}
+	for _, cs := range p.escaped {
+		sortValues(cs)
+	}
+	return escapes
 }

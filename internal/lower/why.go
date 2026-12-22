@@ -135,8 +135,10 @@ type whyStep struct {
 	next any
 }
 
-// An ownReason is the key of why fn blocks with parameters that do not.
-type ownReason struct{ fn *types.Func }
+// An ownReason is the key of why the unit key, a declared function or a
+// function literal or range statement in one, blocks when the tracked
+// parameters of that function do not.
+type ownReason struct{ key any }
 
 // funcBody is the body of a declared function, a function literal or the
 // yield function of a range-over-func statement.
@@ -166,16 +168,18 @@ func (p *Program) whySteps(x *explainer) {
 	}
 	async, asyncA, cloned := p.async, p.asyncA, p.cloned
 	waits, waitVals := p.waitLocks, p.waitLockVals
-	p.async, p.asyncA, p.cloned = map[any]bool{}, map[*types.Func]bool{}, nil
+	p.async, p.asyncA, p.cloned = map[any]bool{}, map[any]bool{}, nil
 	p.waitLocks, p.waitLockVals = map[*ast.CallExpr]*types.Func{}, map[*ast.SelectorExpr]*types.Func{}
+	p.resetClosures()
 	for {
+		p.propagateClosures()
 		var layer []any
 		for _, u := range p.units {
 			if async[u.key] && !p.async[u.key] && p.unitBlocks(u, p.units) {
 				layer = append(layer, u.key)
 			}
-			if fn, ok := u.key.(*types.Func); ok && asyncA[fn] && !p.asyncA[fn] && p.paramUses[fn] != nil && p.unitBlocksIn(u, p.units, fn) {
-				layer = append(layer, ownReason{fn})
+			if asyncA[u.key] && !p.asyncA[u.key] && p.paramUses[u.encl] != nil && p.unitBlocksIn(u, p.units, u.encl) {
+				layer = append(layer, ownReason{u.key})
 			}
 		}
 		for pull, target := range p.linkTargets {
@@ -188,7 +192,7 @@ func (p *Program) whySteps(x *explainer) {
 		}
 		for _, k := range layer {
 			if own, ok := k.(ownReason); ok {
-				p.asyncA[own.fn] = true
+				p.asyncA[own.key] = true
 			} else {
 				p.async[k] = true
 			}
@@ -205,6 +209,7 @@ func (p *Program) whySteps(x *explainer) {
 	// Units that never run keep what the first analysis decided.
 	p.async, p.asyncA, p.cloned = async, asyncA, cloned
 	p.waitLocks, p.waitLockVals = waits, waitVals
+	p.propagateClosures()
 	for k, v := range async {
 		if _, ok := x.steps[k]; v && !ok {
 			explain(k)
@@ -231,7 +236,12 @@ func (p *Program) whyHeld(x *explainer, s *heldSection) whyStep {
 func (p *Program) whyBlocks(x *explainer, key any) (whyStep, bool) {
 	var assume *types.Func
 	if own, ok := key.(ownReason); ok {
-		key, assume = own.fn, own.fn
+		key = own.key
+		if fn, ok := key.(*types.Func); ok {
+			assume = fn
+		} else {
+			assume = p.litEncl(key)
+		}
 	}
 	if fn, ok := key.(*types.Func); ok {
 		if t := p.linkTargets[fn]; t != nil {
@@ -345,13 +355,13 @@ func (p *Program) whyBlocker(x *explainer, u *unit, call *ast.CallExpr, assume *
 		return "blocks", nil, true
 	}
 	for _, c := range u.callees {
-		if p.async[c] {
-			return "calls " + p.whyName(c), c, true
+		if p.blocksIn(c, assume) {
+			return "calls " + p.whyName(c), p.whyKey(c, assume), true
 		}
 	}
 	for _, c := range u.varFns {
-		if p.async[c] && (p.live == nil || p.live(c)) {
-			return "calls a function variable that holds " + p.whyName(c), c, true
+		if p.valueBlocks(c, assume) && p.valueLive(c) {
+			return "calls a function variable that holds " + p.whyName(c), p.whyKey(c, assume), true
 		}
 	}
 	for _, s := range u.sites {
@@ -376,8 +386,8 @@ func (p *Program) whyBlocker(x *explainer, u *unit, call *ast.CallExpr, assume *
 		}
 	}
 	for _, c := range u.paramFns {
-		if p.async[c] && (p.live == nil || p.live(c)) {
-			return "calls " + param + ", which may be " + p.whyName(c), c, true
+		if p.valueBlocks(c, nil) && p.valueLive(c) {
+			return "calls " + param + ", which may be " + p.whyName(c), p.whyKey(c, nil), true
 		}
 	}
 	for _, d := range u.paramDyn {
@@ -410,8 +420,8 @@ func (p *Program) whyBlocker(x *explainer, u *unit, call *ast.CallExpr, assume *
 // funcArgBlocker and dynSigBlocker).
 func (p *Program) whyThrough(x *explainer, what string, b any) (string, any, bool) {
 	switch b := b.(type) {
-	case *types.Func, *ast.FuncLit, *ast.RangeStmt:
-		return what + p.whyName(b), b, true
+	case *types.Func, *ast.FuncLit, *ast.RangeStmt, *closure:
+		return what + p.whyName(b), p.whyKey(b, nil), true
 	case ifaceCall:
 		if m := p.ifaceCallBlocker(b.recv, b.fn, map[types.Type]bool{}); m != nil {
 			return what + "the method value " + types.TypeString(b.recv, qualifier) + "." + b.fn.Name() + ", which may be " + blockFuncName(m), m, true
@@ -435,8 +445,26 @@ func (p *Program) whyName(key any) string {
 		return "the function literal at " + p.Fset.Position(k.Pos()).String()
 	case *ast.RangeStmt:
 		return "the body of the range statement at " + p.Fset.Position(k.Pos()).String()
+	case *closure:
+		if len(k.sites) == 0 {
+			return p.whyName(k.lit)
+		}
+		s := k.sites[len(k.sites)-1]
+		return p.whyName(k.lit) + ", which the call of " + blockFuncName(s.fn) + " at " + p.Fset.Position(s.call.Pos()).String() + " returns"
 	}
 	return fmt.Sprint(key)
+}
+
+// whyKey is the key of explainer.steps for why the function value f blocks,
+// in the clone of assume if that is not nil.
+func (p *Program) whyKey(f any, assume *types.Func) any {
+	if c, ok := f.(*closure); ok {
+		f, assume = c.lit, p.closureClone(c, assume)
+	}
+	if assume != nil && p.litEncl(f) == assume {
+		return ownReason{f}
+	}
+	return f
 }
 
 // blockFuncName names a function as Go's error messages do: pkg.F, (*pkg.T).M,

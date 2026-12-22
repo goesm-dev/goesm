@@ -1646,7 +1646,7 @@ func (fe *funcEmitter) call(e *ast.CallExpr) string {
 				callee = fe.icall(recv, methodKey(fn), args)
 			} else {
 				if slow == nil && fe.pe.prog.SyncClone(fe.info, e, fe.assume) {
-					prefix = strings.TrimSuffix(prefix, "(") + "$sync("
+					prefix = strings.Replace(prefix, "(", "$sync(", 1)
 				}
 				if args != "" {
 					callee = prefix + recv + ", " + args + ")"
@@ -1662,6 +1662,9 @@ func (fe *funcEmitter) call(e *ast.CallExpr) string {
 		if inst, ok := fe.info.Instances[id]; ok {
 			if fn, ok := fe.info.Uses[id].(*types.Func); ok {
 				callee = fe.nameOf(fn)
+				if fe.pe.prog.SyncClone(fe.info, e, fe.assume) {
+					callee += "$sync"
+				}
 				targs = strings.Join(fe.typeArgList(inst.TypeArgs), ", ")
 				// TS cannot infer type parameters used only in the result
 				// (func New[T any]() []T); pass them.
@@ -2038,7 +2041,7 @@ func (fe *funcEmitter) awaitIf(call *ast.CallExpr, s string) string {
 	if tt, ok := fe.info.TypeOf(call).(*types.Tuple); ok && tt.Len() > 1 && call != fe.rawCall {
 		untuple = func(s string) string { return "$rt.untuple(" + s + ")" }
 	}
-	if fe.inBody && !fe.pe.prog.CallAlwaysAsync(fe.info, call) && !returnsPointer(fe.info, call) {
+	if fe.inBody && !fe.pe.prog.CallAlwaysAsync(fe.info, call, fe.assume) && !returnsPointer(fe.info, call) {
 		// A function value or interface method of which only some are
 		// async: a synchronous one's result is used as it is, without
 		// the turn of the event loop an await takes (a Go value is never

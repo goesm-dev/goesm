@@ -70,6 +70,10 @@ type valueFlow struct {
 	// while it sees everything that reads them, as the parameters of a
 	// function that is called through a function value.
 	in map[*types.Var]bool
+	// owner has the declared function that a variable is a local variable
+	// or a result of; not for parameters, which get their values from
+	// another run.
+	owner map[*types.Var]*types.Func
 	// copies are the variables whose values a variable may hold other
 	// than by a store (openReflected).
 	copies map[*types.Var][]*types.Var
@@ -674,6 +678,7 @@ func (p *Program) findFlow(convs *structConvs) *valueFlow {
 		stores:   map[*types.Var][]valueStore{},
 		open:     map[*types.Var]bool{},
 		in:       map[*types.Var]bool{},
+		owner:    map[*types.Var]*types.Func{},
 		copies:   map[*types.Var][]*types.Var{},
 		leaks:    map[*types.Var]bool{},
 		lhs:      map[ast.Expr]bool{},
@@ -754,6 +759,7 @@ func (p *Program) declareFunc(flow *valueFlow, info *types.Info, fn *types.Func,
 		if v := results.At(i); flowType(v.Type()) && body {
 			has = true
 			flow.declared[v] = true
+			flow.owner[v] = fn
 			if p.unseen[fn] {
 				flow.leaks[v] = true
 			}
@@ -801,9 +807,14 @@ func storeAll(flow *valueFlow, info *types.Info, n int, to func(i int) *types.Va
 // collectStores collects the stores of the statements in d, declares the
 // variables d declares, and opens those whose address it takes.
 func (p *Program) collectStores(flow *valueFlow, info *types.Info, d ast.Decl) {
+	var owner *types.Func
+	if fd, ok := d.(*ast.FuncDecl); ok {
+		owner, _ = info.Defs[fd.Name].(*types.Func)
+	}
 	declare := func(id *ast.Ident) {
 		if v, ok := info.Defs[id].(*types.Var); ok && flowType(v.Type()) {
 			flow.declared[v] = true
+			flow.owner[v] = owner
 		}
 	}
 	open := func(v *types.Var) {

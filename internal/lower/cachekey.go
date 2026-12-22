@@ -212,9 +212,15 @@ func (p *Program) Facts() (digests map[*packages.Package][32]byte, ok bool) {
 					_, where := at(n.Pos())
 					wait, locker := p.WaitLock(n)
 					blocks := p.CallBlocks(info, n)
-					fmt.Fprintf(h, "call %s %v %v %s %v %v %x\n", where, blocks, blocks && p.CallAlwaysAsync(info, n), funcName(wait), locker, p.SyncClone(info, n, nil), p.ShareArgs(info, n))
+					fmt.Fprintf(h, "call %s %v %v %s %v %v %x\n", where, blocks, blocks && p.CallAlwaysAsync(info, n, nil), funcName(wait), locker, p.SyncClone(info, n, nil), p.ShareArgs(info, n))
 					if encl := p.encls[n]; p.cloned[encl] {
-						fmt.Fprintf(h, "clone call %s %v %v\n", where, p.CallBlocksIn(info, n, encl), p.SyncClone(info, n, encl))
+						blocks := p.CallBlocksIn(info, n, encl)
+						fmt.Fprintf(h, "clone call %s %v %v %v\n", where, blocks, blocks && p.CallAlwaysAsync(info, n, encl), p.SyncClone(info, n, encl))
+					}
+				case *ast.FuncLit:
+					if encl := p.encls[n]; p.cloned[encl] {
+						_, where := at(n.Pos())
+						fmt.Fprintf(h, "clone literal %s %v\n", where, p.LitAsync(n, encl))
 					}
 				case *ast.ReturnStmt:
 					for i, r := range n.Results {
@@ -237,7 +243,10 @@ func (p *Program) Facts() (digests map[*packages.Package][32]byte, ok bool) {
 				case *ast.RangeStmt:
 					if _, ok := under(info.TypeOf(n.X)).(*types.Signature); ok {
 						_, where := at(n.Pos())
-						fmt.Fprintf(h, "range %s %v\n", where, p.RangeBlocks(info, n))
+						fmt.Fprintf(h, "range %s %v\n", where, p.RangeBlocks(info, n, nil))
+						if encl := p.encls[n]; p.cloned[encl] {
+							fmt.Fprintf(h, "clone range %s %v %v\n", where, p.RangeBodyAsync(n, encl), p.RangeBlocks(info, n, encl))
+						}
 					}
 				case *ast.SelectorExpr:
 					if wait, locker := p.WaitLockVal(n); wait != nil {

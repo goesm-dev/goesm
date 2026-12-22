@@ -440,10 +440,10 @@ func (p *Program) findGoexits() map[any]bool {
 				calls = calls || exits[c]
 			}
 			for _, c := range u.varFns {
-				calls = calls || exits[c]
+				calls = calls || exits[valueFunc(c)]
 			}
 			for _, c := range u.paramFns {
-				calls = calls || exits[c]
+				calls = calls || exits[valueFunc(c)]
 			}
 			for _, s := range u.sites {
 				calls = calls || exits[s.fn]
@@ -672,7 +672,7 @@ func (p *Program) blocksAt(info *types.Info, n ast.Node) (token.Pos, bool) {
 			case *types.Chan:
 				at = n.For
 			case *types.Signature:
-				if p.RangeBlocks(info, n) {
+				if p.RangeBlocks(info, n, nil) {
 					at = n.For
 				}
 			}
