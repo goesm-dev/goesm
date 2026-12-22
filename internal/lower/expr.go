@@ -2468,7 +2468,10 @@ func (fe *funcEmitter) unsafeConversion(e *ast.CallExpr, to, from types.Type, s 
 		return s
 	}
 	if isUnsafePointer(tu) {
-		if _, ok := fu.(*types.Pointer); ok {
+		if p, ok := fu.(*types.Pointer); ok {
+			if !fe.pe.std && mayWrapPointers(p.Elem()) {
+				return "$rt.unwrapPtr(" + s + ")"
+			}
 			return s
 		}
 		if b, ok := fu.(*types.Basic); ok && b.Kind() == types.Uintptr {
@@ -2508,6 +2511,36 @@ func (fe *funcEmitter) unsafeConversion(e *ast.CallExpr, to, from types.Type, s 
 	// The pointer may point into the middle of an aggregate (unsafe pointer
 	// arithmetic) or be a struct read as its first field.
 	return fmt.Sprintf("$rt.ptrAt(%s, %s)", s, fe.desc(tp.Elem()))
+}
+
+// mayWrapPointers reports whether t is, or as a type argument may be, a slice
+// of structs that hold only a pointer. A pointer to one may have been made
+// of a pointer to a slice of pointers (WrappedSlicePtr in the runtime).
+func mayWrapPointers(t types.Type) bool {
+	if _, ok := types.Unalias(t).(*types.TypeParam); ok {
+		return true
+	}
+	sl, ok := under(t).(*types.Slice)
+	if !ok {
+		return false
+	}
+	if _, ok := types.Unalias(sl.Elem()).(*types.TypeParam); ok {
+		return true
+	}
+	st, ok := under(sl.Elem()).(*types.Struct)
+	if !ok {
+		return false
+	}
+	n := 0
+	for i := range st.NumFields() {
+		if f := st.Field(i).Type(); !zeroSized(f) {
+			if _, ok := types.Unalias(f).(*types.TypeParam); !ok && !pointerShaped(f) {
+				return false
+			}
+			n++
+		}
+	}
+	return n == 1
 }
 
 // startsWith reports whether a value of type t begins with a variable of type

@@ -154,4 +154,18 @@ func main() {
 	view = unsafe.Pointer((*[]pointer)(kids.p))
 	same := (*[]*message)(view)
 	fmt.Println(same == &m.Kids, (*same)[0] == m.Kids[0], (*same)[1].Name)
+
+	// So they are one key of a map, one uintptr and one interface value.
+	fields := map[unsafe.Pointer]string{unsafe.Pointer(&m.List): "List", unsafe.Pointer(&m.Kids): "Kids"}
+	views := []unsafe.Pointer{unsafe.Pointer(list.UnsafePointer()), unsafe.Pointer((*[]pointer)(kids.p)), unsafePointer((*[]pointer)(kids.p))}
+	for _, v := range views {
+		f := unsafe.Pointer(&m.Kids)
+		if fields[v] == "List" {
+			f = unsafe.Pointer(&m.List)
+		}
+		fmt.Println(fields[v], uintptr(v) == uintptr(f), any(v) == any(f))
+	}
+	fmt.Println((*unsafe.Pointer)(unsafe.Pointer(&m.List)) == list.UnsafePointer())
 }
+
+func unsafePointer[T any](p *T) unsafe.Pointer { return unsafe.Pointer(p) }

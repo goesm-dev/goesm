@@ -298,36 +298,6 @@ class Addr {
   }
 }
 
-// A FieldView is the field pointer of as a pointer to a type that reads the
-// field differently (see ptrAt). It is the same address, so converted back or
-// compared as an unsafe.Pointer it is that field pointer (fieldOf).
-class FieldView {
-  readonly of: { v: any };
-  private readonly load: () => any;
-  private readonly store: (x: any) => void;
-  constructor(of: { v: any }, load: () => any, store: (x: any) => void) {
-    this.of = of;
-    this.load = load;
-    this.store = store;
-  }
-  get v(): any { return this.load(); }
-  set v(x: any) { this.store(x); }
-}
-
-function fieldOf(p: any): any {
-  return p instanceof FieldView ? p.of : p;
-}
-
-// The views of a field pointer, by what they read the field as: the same
-// conversion gives the same pointer.
-const fieldViews = new WeakMap<object, Map<Type, FieldView>>();
-
-function viewsOf(fp: object): Map<Type, FieldView> {
-  let m = fieldViews.get(fp);
-  if (m === undefined) fieldViews.set(fp, (m = new Map()));
-  return m;
-}
-
 // The Addrs into an object are kept on it, under a symbol.
 const addrsOf = Symbol("addrs");
 
@@ -393,7 +363,6 @@ function badArith(): never {
 
 // locate returns the outermost known aggregate p points into and the offset.
 function locate(p: any): { base: any; off: number } | undefined {
-  p = fieldOf(p);
   let base: any, off: number;
   if (p instanceof Addr) {
     base = p.base;
@@ -431,8 +400,6 @@ export function ptrAdd(p: any, d: number): any {
 // unsafePtrEq is p == q for unsafe.Pointers, which can be the same address
 // as different objects: &x.f and the pointer to f's offset into x.
 export function unsafePtrEq(p: any, q: any): boolean {
-  p = fieldOf(p);
-  q = fieldOf(q);
   if (p === q) return true;
   if (p === null || q === null || typeof p !== "object" || typeof q !== "object") return false;
   if (!(p instanceof Addr) && !(q instanceof Addr)) return false;
@@ -483,12 +450,9 @@ export function ptrAt(p: any, t: Type): any {
   if (!(p instanceof Addr)) {
     if (isAggregateObject(p)) {
       if (isAggregate(t) && layoutMatches(p, t)) return p;
-    } else if (t.kind === Kind.UnsafePointer) {
-      return p;
     } else if (t.kind !== Kind.Slice) {
-      return fieldOf(p); // a pointer to a variable: as is
+      return p; // a pointer to a variable: as is
     } else {
-      p = fieldOf(p);
       const s = sliceTypes.get(p);
       if (s !== undefined) return wrapsPointers(t, s) ? wrappedSlicePtr(p, t.elem!) : p;
       if (fieldPtrTarget(p) === undefined) return p;
@@ -496,7 +460,8 @@ export function ptrAt(p: any, t: Type): any {
   }
   const isAddr = p instanceof Addr;
   if (isAddr && p.t === t) return p.p;
-  const at = locate(p)!;
+  const at = locate(p);
+  if (at === undefined) return p;
   const r = resolve(at.base, at.off, t, p);
   if (isAddr && typeof r === "object" && r !== null) {
     p.t = t;
@@ -538,7 +503,7 @@ function resolve(base: any, off: number, t: Type, orig: any): any {
     if (sub !== 0 || isAggregate(t)) break;
     const fp = fieldPtr(base, slot.prop);
     const s = slot.type.kind === Kind.Pointer ? slot.type.elem! : undefined;
-    if (t.kind === Kind.UnsafePointer && s?.kind === Kind.Slice && pointerShaped(s.elem!)) return slicePtrField(fp, s);
+    if (t.kind === Kind.UnsafePointer && s?.kind === Kind.Slice && pointerShaped(s.elem!)) return noteSlices(fp, s);
     return wrapsPointers(t, slot.type) ? wrappedSlicePtr(fp, t.elem!) : fp;
   }
   if (!(orig instanceof Addr)) return orig; // an aggregate read as another type: unchanged
@@ -561,23 +526,24 @@ function wrapsPointers(t: Type, field: Type): boolean {
 // opaque API).
 const sliceTypes = new WeakMap<object, Type>();
 
-// slicePtrField is the pointer fp to a field of type *[]*T as a
-// *unsafe.Pointer, with s = []*T.
-function slicePtrField(fp: { v: any }, s: Type): FieldView {
-  const views = viewsOf(fp);
-  let r = views.get(s);
-  if (r === undefined) {
-    const note = (p: any): any => {
-      if (p !== null && typeof p === "object") sliceTypes.set(p, s);
-      return p;
-    };
-    views.set(s, (r = new FieldView(fp, () => note(fp.v), (p) => { fp.v = note(p); })));
-  }
-  return r;
+// noteSlices has the pointer fp to a field of type *[]*T, which is read as a
+// *unsafe.Pointer, note s = []*T for what is loaded and stored through it.
+function noteSlices(fp: { v: any }, s: Type): any {
+  if (Object.hasOwn(fp, "v")) return fp;
+  const v = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(fp), "v")!;
+  const note = (p: any): any => {
+    if (p !== null && typeof p === "object") sliceTypes.set(p, s);
+    return p;
+  };
+  return Object.defineProperty(fp, "v", {
+    get(this: any) { return note(v.get!.call(this)); },
+    set(this: any, p: any) { v.set!.call(this, note(p)); },
+  });
 }
 
 const wrappedArrays = new WeakMap<any[], any[]>();
 const unwrapped = new WeakMap<any[], any[]>();
+const wrappedPtrs = new WeakMap<object, Map<Type, WrappedSlicePtr>>();
 
 // index returns the array index k names, or -1.
 function index(k: string | symbol): number {
@@ -617,9 +583,32 @@ function slotViews(w: Type): new (t: any[], i: number) => any {
   return C!;
 }
 
-function wrappedSlicePtr(fp: { v: any }, w: Type): FieldView {
-  const views = viewsOf(fp);
-  let r = views.get(w);
+// A WrappedSlicePtr is the pointer fp to a []*T as a pointer to a slice of
+// the structs w.
+class WrappedSlicePtr {
+  readonly fp: { v: any };
+  private readonly load: () => any;
+  private readonly store: (s: Slice<any> | null) => void;
+  constructor(fp: { v: any }, load: () => any, store: (s: Slice<any> | null) => void) {
+    this.fp = fp;
+    this.load = load;
+    this.store = store;
+  }
+  get v(): any { return this.load(); }
+  set v(s: Slice<any> | null) { this.store(s); }
+}
+
+// unwrapPtr is unsafe.Pointer(p) of a pointer that may be a WrappedSlicePtr:
+// unsafe.Pointers have the pointer to the []*T, so that one address is one
+// object, which map keys, uintptrs and interfaces need.
+export function unwrapPtr(p: any): any {
+  return p instanceof WrappedSlicePtr ? p.fp : p;
+}
+
+function wrappedSlicePtr(fp: { v: any }, w: Type): WrappedSlicePtr {
+  let m = wrappedPtrs.get(fp);
+  if (m === undefined) wrappedPtrs.set(fp, (m = new Map()));
+  let r = m.get(w);
   if (r !== undefined) return r;
   const prop = words(w)[0].prop;
   const Slot = slotViews(w);
@@ -643,7 +632,7 @@ function wrappedSlicePtr(fp: { v: any }, w: Type): FieldView {
     }
     return v;
   };
-  r = new FieldView(
+  r = new WrappedSlicePtr(
     fp,
     () => {
       const s: Slice<any> | null = fp.v;
@@ -667,6 +656,6 @@ function wrappedSlicePtr(fp: { v: any }, w: Type): FieldView {
       fp.v = new Slice(a, s.$offset, s.$length, s.$capacity);
     },
   );
-  views.set(w, r);
+  m.set(w, r);
   return r;
 }
