@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unsafe"
 
 	"example.com/sem/jsexport/registry"
 )
@@ -254,6 +255,43 @@ func Parser() func(string) (int, error) {
 
 func Grouper() func([]string) map[int][]string { return Lengths }
 
+// Func returns functions of several shapes inside an `any`.
+func Func(name string) any {
+	switch name {
+	case "none":
+		return func() { calls++ }
+	case "calls":
+		return func() int { return calls }
+	case "same":
+		return func(f func()) bool { f(); return calls > 0 }
+	case "two":
+		return func(a, b string) (string, int) { return b + a, len(a) }
+	case "sum":
+		return func(first int, rest ...int) int {
+			for _, n := range rest {
+				first += n
+			}
+			return first
+		}
+	case "check":
+		return func(ok bool) error {
+			if ok {
+				return nil
+			}
+			return ErrEmpty
+		}
+	case "parse":
+		return func(s string, base int) (int64, error) { return strconv.ParseInt(s, base, 64) }
+	case "later":
+		return func(s string) (string, int) { return Later(s), len(s) }
+	case "fail":
+		return func() { panic("だめ") }
+	}
+	return nil
+}
+
+var calls int
+
 // Greeter is an interface JavaScript passes a handle as, though Go never
 // converts the handle's type to it.
 type Greeter interface{ Greet() string }
@@ -271,6 +309,9 @@ type Box[T any] struct{ v T }
 func (b *Box[T]) Get() T  { return b.v }
 func (b *Box[T]) Set(v T) { b.v = v }
 
+// rawBox has the layout of a Box[int].
+type rawBox struct{ n int }
+
 // Lookup returns handles inside an `any`, as a lookup table of values of
 // different types does: JavaScript still calls their methods.
 func Lookup(name string) any {
@@ -279,6 +320,8 @@ func Lookup(name string) any {
 		return &Box[int]{v: 7}
 	case "names":
 		return &Box[[]string]{v: []string{"あ"}}
+	case "cast":
+		return (*Box[int])(unsafe.Pointer(&rawBox{11}))
 	case "registry":
 		// Boxed by another package of the module.
 		return registry.Get()
