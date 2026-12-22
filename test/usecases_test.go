@@ -431,3 +431,42 @@ console.log(out.join("\n"));
 		t.Errorf("Connect calls:\n--- goesm\n%s--- want\n%s", got, want)
 	}
 }
+
+// TestUseCaseWebClient calls package edge's Connect service with the client
+// a web page has for it (testdata/usecases/webclient), and bounds the
+// client's minified bundle: 2.10 MB when protobuf's calls of a message's
+// methods through reflection kept DefaultTransport's Proxy, which only
+// reflection could then call, with the tables of internationalized domain
+// names.
+func TestUseCaseWebClient(t *testing.T) {
+	requireNode(t)
+	const max = 1_800_000
+	res, err := build.Build(build.Options{Dir: testdata("usecases"), Patterns: []string{"./webclient"}, OutDir: t.TempDir(), Minify: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	bundle := ""
+	for _, o := range res.Outputs {
+		if filepath.Ext(o) == ".js" {
+			bundle = o
+		}
+	}
+	fi, err := os.Stat(bundle)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("./webclient: %d bytes", fi.Size())
+	if fi.Size() > max {
+		t.Errorf("./webclient: bundle is %d bytes, more than %d", fi.Size(), max)
+	}
+	srv := startServer(t, nil, nativeBin(t, "./server"))
+	const script = `
+const { Greet } = await import(process.argv[1]);
+console.log(await Greet(process.argv[2], "Ada"));
+console.log(await Greet(process.argv[2], "").catch((err) => err.message));
+`
+	got := string(runNode(t, "--input-type=module", "-e", script, bundle, srv.url))
+	if want := "Hello, Ada! tags=0 hdr=\ninvalid_argument: name is required\n"; got != want {
+		t.Errorf("Connect calls:\n--- goesm\n%s--- want\n%s", got, want)
+	}
+}

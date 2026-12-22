@@ -80,6 +80,7 @@ type ifaceTypes struct {
 	uses       *reflectUses
 	seen       typeutil.Map
 	method     func(t types.Type, fn *types.Func)
+	structs    func(t *types.Struct) // called for each struct type reflection reaches, if not nil
 	// stored are the types stored in interface values, without what
 	// reflection reaches from them.
 	stored    []types.Type
@@ -105,13 +106,54 @@ func (s *ifaceTypes) conv(src, dst types.Type) {
 	}
 }
 
-// addInst adds the type arguments of an instantiation.
+// addInst adds the type arguments of an instantiation, whose code may store
+// their values in interface values. A type without methods has no code, as
+// iter.Seq, unless another generic type is part of it.
 func (s *ifaceTypes) addInst(inst types.Instance) {
+	if t, ok := inst.Type.(*types.Named); ok && t.NumMethods() == 0 && !hasInstance(t.Origin().Underlying()) {
+		return
+	}
 	for i := 0; i < inst.TypeArgs.Len(); i++ {
 		if t := inst.TypeArgs.At(i); !isIface(t) {
 			s.addStored(t)
 		}
 	}
+}
+
+// hasInstance reports whether t, the underlying type of a generic type, is
+// made of types that may be instances of generic types: any named types.
+func hasInstance(t types.Type) bool {
+	switch t := types.Unalias(t).(type) {
+	case *types.Basic, *types.TypeParam:
+		return false
+	case *types.Pointer:
+		return hasInstance(t.Elem())
+	case *types.Slice:
+		return hasInstance(t.Elem())
+	case *types.Array:
+		return hasInstance(t.Elem())
+	case *types.Chan:
+		return hasInstance(t.Elem())
+	case *types.Map:
+		return hasInstance(t.Key()) || hasInstance(t.Elem())
+	case *types.Struct:
+		for i := 0; i < t.NumFields(); i++ {
+			if hasInstance(t.Field(i).Type()) {
+				return true
+			}
+		}
+		return false
+	case *types.Signature:
+		for _, tup := range []*types.Tuple{t.Params(), t.Results()} {
+			for i := 0; i < tup.Len(); i++ {
+				if hasInstance(tup.At(i).Type()) {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	return true // a named type or an interface type
 }
 
 // addStored adds t, the type of a value stored in an interface value.
@@ -177,6 +219,9 @@ func (s *ifaceTypes) add(t types.Type) {
 		// (one not embedded, whose exported fields stay reachable), and its
 		// Call for the methods of one, so reflection stores only the
 		// values of the others.
+		if s.structs != nil {
+			s.structs(u)
+		}
 		for i := 0; i < u.NumFields(); i++ {
 			if f := u.Field(i); f.Exported() || f.Embedded() {
 				s.add(f.Type())

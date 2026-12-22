@@ -5,9 +5,11 @@ import (
 	"go/constant"
 	"go/token"
 	"go/types"
+	"slices"
 	"strings"
 
 	"golang.org/x/tools/go/packages"
+	"golang.org/x/tools/go/types/typeutil"
 )
 
 // Which interface methods the program calls. A method table entry keeps
@@ -251,6 +253,7 @@ func (p *Program) reachFrom(leftOut map[string]bool) {
 		}
 	}
 	seen := map[*types.Func]bool{}
+	callsValue := func(t types.Type) {} // set below
 	p.linkProvides = map[*types.Func]string{}
 	var use func(fn *types.Func)
 	use = func(fn *types.Func) {
@@ -273,6 +276,13 @@ func (p *Program) reachFrom(leftOut map[string]bool) {
 		if b, ok := decls[fn]; ok && !seen[fn] && !leftOut[fn.FullName()] {
 			seen[fn] = true
 			queue = append(queue, b)
+		} else if !ok && !seen[fn] {
+			// JavaScript calls the functions that a function without a
+			// body gets.
+			seen[fn] = true
+			for i := 0; i < fn.Signature().Params().Len(); i++ {
+				callsValue(fn.Signature().Params().At(i).Type())
+			}
 		}
 	}
 	called := func(m *types.Func) {
@@ -321,6 +331,13 @@ func (p *Program) reachFrom(leftOut map[string]bool) {
 			use(fn)
 		}
 	})
+	recheckFields := func() {} // set below
+	stored.structs = func(t *types.Struct) {
+		if !p.liveReflects.methods && funcValueField(t) {
+			p.liveReflects.methods = true
+			recheckFields()
+		}
+	}
 	// The instantiations in the types of package variables and in type
 	// declarations.
 	for _, td := range typeDecls {
@@ -375,74 +392,45 @@ func (p *Program) reachFrom(leftOut map[string]bool) {
 		}
 		delete(pendingField, f)
 	}
-	// Reflection reads a field without a selector, and a function read
-	// that way can be called through reflect.Value.Call, or after a type
-	// assertion of its Interface() to its function type. Once reachable
-	// code can do either, the fields that may be called are live.
-	var asserted []types.Type // the function types asserted to
-	// An assertion to a type parameter asserts to the function types
-	// instantiations pass as type arguments.
-	var typeArgs []types.Type
-	for _, pkg := range p.Pkgs {
-		for _, inst := range pkg.TypesInfo.Instances {
-			for i := 0; i < inst.TypeArgs.Len(); i++ {
-				if t := inst.TypeArgs.At(i); isSignature(t) {
-					typeArgs = append(typeArgs, t)
-				}
-			}
-		}
-	}
-	paramAsserted := false
+	// Reflection reads a field without a selector, unless it is unexported.
+	// The function it finds there runs if reflection calls it, or if
+	// reachable code calls a function value of its signature: reflection may
+	// have converted the function to another type, stored it in a variable
+	// or passed it to a type assertion. Once reachable code does either, the
+	// fields that reflection can read are live.
+	var valueCalls []*types.Signature // the function values that reachable code calls
+	var seenCalls typeutil.Map
 	callable := func(f *types.Var) bool {
-		if p.liveReflects.calls {
-			return true
+		r := p.liveReflects
+		if !r.used || !f.Exported() && !r.newAt {
+			return false
 		}
-		for _, t := range asserted {
-			if types.Identical(t, f.Type()) {
-				return true
-			}
-		}
-		if paramAsserted {
-			for _, t := range typeArgs {
-				if types.Identical(t, f.Type()) {
-					return true
-				}
-			}
-		}
-		return false
+		return r.callsValues() || r.usedOutside && p.abi.givesAny || slices.ContainsFunc(valueCalls, func(sig *types.Signature) bool {
+			return mayUnify(f.Type().Underlying(), sig, nil, nil)
+		})
 	}
-	recheckFields := func() {
+	recheckFields = func() {
 		for f := range pendingField {
 			if callable(f) {
 				liveField(f)
 			}
 		}
 	}
-	assertTo := func(info *types.Info, e ast.Expr) {
-		if e == nil {
-			return
-		}
-		tv, ok := info.Types[e]
-		if !ok || !tv.IsType() {
-			return
-		}
-		switch {
-		case isTypeParam(tv.Type):
-			if !paramAsserted && len(typeArgs) > 0 {
-				paramAsserted = true
-				recheckFields()
-			}
-		case isSignature(tv.Type):
-			asserted = append(asserted, tv.Type)
+	callsValue = func(t types.Type) {
+		if sig, ok := under(t).(*types.Signature); ok && seenCalls.Set(sig, true) == nil {
+			valueCalls = append(valueCalls, sig)
 			recheckFields()
 		}
+	}
+	for _, sig := range p.abi.gives {
+		callsValue(sig)
 	}
 	// Reflection calls methods by name (MethodByName with a name known at
 	// compile time) or any exported method (Method, MethodByName with
 	// another name) of the types stored in interface values, as Go's linker
 	// assumes.
-	refer := func(b body, obj types.Object, name string, known bool) {
-		if b.pkg.PkgPath == "reflect" || !p.reflectRef(p.liveReflects, b.pkg, obj, name, known) {
+	refer := func(b body, obj types.Object, name string, known, method bool) {
+		if b.pkg.PkgPath == "reflect" || !p.reflectRef(p.liveReflects, b.pkg, obj, name, known, method) {
 			return
 		}
 		stored.recheck()
@@ -461,6 +449,7 @@ func (p *Program) reachFrom(leftOut map[string]bool) {
 	strs := &knownStrings{byTypes: p.byTypes}
 	constPattern := map[*ast.Ident]bool{} // a patternFuncs callee with a pattern known at compile time, without \p
 	knownPattern := map[*ast.Ident]string{}
+	methodCalls := map[*ast.Ident]bool{} // the Call of a callsMethod call
 	p.regexpPatterns = map[string]string{}
 	for len(queue) > 0 {
 		b := queue[len(queue)-1]
@@ -483,6 +472,10 @@ func (p *Program) reachFrom(leftOut map[string]bool) {
 		}
 		assigned := map[ast.Expr]bool{} // the fields assigned, which are not read
 		inspectLive(b.info, b.node, func(n ast.Node) bool {
+			if !p.liveReflects.callsVals && b.pkg.PkgPath != "reflect" && setsMethodFunc(b.info, n) {
+				p.liveReflects.callsVals = true
+				recheckFields()
+			}
 			switch n := n.(type) {
 			case *ast.AssignStmt:
 				for _, l := range n.Lhs {
@@ -492,12 +485,12 @@ func (p *Program) reachFrom(leftOut map[string]bool) {
 				if sel, ok := b.info.Selections[n]; ok && sel.Kind() == types.FieldVal && !assigned[n] {
 					liveField(p.fieldVar(sel.Obj().(*types.Var)))
 				}
-			case *ast.TypeAssertExpr:
-				assertTo(b.info, n.Type)
-			case *ast.CaseClause:
-				for _, e := range n.List {
-					assertTo(b.info, e)
+			case *ast.CallExpr:
+				if _, static := typeutil.Callee(b.info, n).(*types.Func); !static && b.info.Types[ast.Unparen(n.Fun)].IsValue() {
+					callsValue(b.info.TypeOf(n.Fun))
 				}
+			case *ast.RangeStmt:
+				callsValue(b.info.TypeOf(n.X))
 			case *ast.Ident:
 				if f := p.funcFieldStores[n]; f != nil && !fieldLive[f] && p.stdField(f) && !callable(f) {
 					if fn, ok := b.info.Uses[n].(*types.Func); ok {
@@ -545,6 +538,9 @@ func (p *Program) reachFrom(leftOut map[string]bool) {
 					constPattern[id] = !strings.Contains(s, `\p`) && !strings.Contains(s, `\P`)
 					knownPattern[id] = s
 				}
+				if id != nil && callsMethod(b.info, b.node, call) {
+					methodCalls[id] = true
+				}
 				return true
 			}
 			id, ok := n.(*ast.Ident)
@@ -555,7 +551,7 @@ func (p *Program) reachFrom(leftOut map[string]bool) {
 				stored.addInst(inst)
 			}
 			name, known := knownPattern[id]
-			refer(b, b.info.Uses[id], name, known)
+			refer(b, b.info.Uses[id], name, known, methodCalls[id])
 			if v, ok := b.info.Uses[id].(*types.Var); ok && isPkgVar(v) {
 				useVar(v)
 				return true
@@ -941,7 +937,7 @@ func holdsSig(sig *types.Signature, holds func(types.Type) bool) bool {
 // assign.
 // Panicking with it again needs no other methods than the first panic.
 func recovered(info *types.Info, body ast.Node, e ast.Expr) bool {
-	isRecover := func(e ast.Expr) bool {
+	return comesFrom(info, body, e, func(e ast.Expr) bool {
 		call, ok := ast.Unparen(e).(*ast.CallExpr)
 		if !ok {
 			return false
@@ -952,8 +948,13 @@ func recovered(info *types.Info, body ast.Node, e ast.Expr) bool {
 		}
 		bi, ok := info.Uses[id].(*types.Builtin)
 		return ok && bi.Name() == "recover"
-	}
-	if isRecover(e) {
+	})
+}
+
+// comesFrom reports whether e, in body, is an expression that from accepts,
+// or a local variable that only such expressions assign.
+func comesFrom(info *types.Info, body ast.Node, e ast.Expr, from func(ast.Expr) bool) bool {
+	if from(e) {
 		return true
 	}
 	id, ok := ast.Unparen(e).(*ast.Ident)
@@ -970,7 +971,8 @@ func recovered(info *types.Info, body ast.Node, e ast.Expr) bool {
 	}
 	// The variable must be declared in body by a var or := statement (not
 	// a parameter, a named result or a variable of an enclosing function,
-	// which a caller assigns), and assigned by recover at least once.
+	// which a caller assigns), and assigned by from's expressions at least
+	// once.
 	only, declared, assigned := true, false, false
 	assign := func(l, r ast.Expr) {
 		if !is(l) {
@@ -979,7 +981,7 @@ func recovered(info *types.Info, body ast.Node, e ast.Expr) bool {
 		if id := ast.Unparen(l).(*ast.Ident); info.Defs[id] == v {
 			declared = true
 		}
-		if r == nil || !isRecover(r) {
+		if r == nil || !from(r) {
 			only = false
 		} else {
 			assigned = true
@@ -1002,7 +1004,7 @@ func recovered(info *types.Info, body ast.Node, e ast.Expr) bool {
 					r = n.Values[i]
 				}
 				if len(n.Values) == 0 && is(name) {
-					declared = true // the zero value, nil
+					declared = true // the zero value
 					continue
 				}
 				assign(name, r)
