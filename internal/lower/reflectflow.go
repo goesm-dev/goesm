@@ -29,7 +29,7 @@ type reflectUses struct {
 	sets      bool // stores values in what a Value refers to
 	calls     bool // calls functions or methods
 	callsVals bool // calls functions other than methods it looks up
-	methods   bool // reaches a reflect.Method, whose Func it can set
+	methods   bool // reaches a struct convertible to a reflect.Method, whose Func it can set
 	makesFunc bool // makes functions (MakeFunc)
 	makesType bool // makes values of the parameter and result types of functions
 
@@ -256,6 +256,16 @@ func isFuncValue(v *types.Var) bool {
 	return v.IsField() && v.Name() == "Func" && isReflectType(v.Type(), "Value")
 }
 
+// funcValueField reports whether t has a field that isFuncValue.
+func funcValueField(t *types.Struct) bool {
+	for i := 0; i < t.NumFields(); i++ {
+		if isFuncValue(t.Field(i)) {
+			return true
+		}
+	}
+	return false
+}
+
 func isReflectType(t types.Type, name string) bool {
 	named, ok := types.Unalias(t).(*types.Named)
 	return ok && named.Obj().Name() == name && named.Obj().Pkg() != nil && named.Obj().Pkg().Path() == "reflect"
@@ -275,11 +285,7 @@ func setsMethodFunc(info *types.Info, n ast.Node) bool {
 			t = ptr.Elem().Underlying()
 		}
 		st, ok := t.(*types.Struct)
-		for i := 0; ok && i < st.NumFields(); i++ {
-			if isFuncValue(st.Field(i)) {
-				return true
-			}
-		}
+		return ok && funcValueField(st)
 	case *ast.AssignStmt:
 		return slices.ContainsFunc(n.Lhs, sets)
 	case *ast.RangeStmt:

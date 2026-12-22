@@ -80,6 +80,7 @@ type ifaceTypes struct {
 	uses       *reflectUses
 	seen       typeutil.Map
 	method     func(t types.Type, fn *types.Func)
+	structs    func(t *types.Struct) // called for each struct type reflection reaches, if not nil
 	// stored are the types stored in interface values, without what
 	// reflection reaches from them.
 	stored    []types.Type
@@ -218,6 +219,9 @@ func (s *ifaceTypes) add(t types.Type) {
 		// (one not embedded, whose exported fields stay reachable), and its
 		// Call for the methods of one, so reflection stores only the
 		// values of the others.
+		if s.structs != nil {
+			s.structs(u)
+		}
 		for i := 0; i < u.NumFields(); i++ {
 			if f := u.Field(i); f.Exported() || f.Embedded() {
 				s.add(f.Type())

@@ -311,12 +311,7 @@ func (p *Program) reachFrom(leftOut map[string]bool) {
 	// The types stored in interface values by reachable code (and what
 	// reflection reaches from them): an interface call reaches only their
 	// methods.
-	recheckFields := func() {} // set below
 	stored := p.newIfaceTypes(p.liveReflects, func(t types.Type, fn *types.Func) {
-		if isReflectType(t, "Method") && !p.liveReflects.methods {
-			p.liveReflects.methods = true
-			recheckFields()
-		}
 		fn = fn.Origin()
 		if p.storedMethods[fn] {
 			return
@@ -326,6 +321,13 @@ func (p *Program) reachFrom(leftOut map[string]bool) {
 			use(fn)
 		}
 	})
+	recheckFields := func() {} // set below
+	stored.structs = func(t *types.Struct) {
+		if !p.liveReflects.methods && funcValueField(t) {
+			p.liveReflects.methods = true
+			recheckFields()
+		}
+	}
 	// The instantiations in the types of package variables and in type
 	// declarations.
 	for _, td := range typeDecls {
