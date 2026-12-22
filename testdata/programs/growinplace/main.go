@@ -195,6 +195,13 @@ func arrays() {
 	for i := range 5 {
 		pts = append(pts, point{i, i})
 	}
+	var n []int
+	for i := range 5 {
+		n = append(n, i)
+	}
+	el := &(*[1]int)(n)[0]
+	fmt.Println(unsafe.Slice(el, 7))
+
 	z := unsafe.Slice(unsafe.SliceData(pts), 6)
 	z[5].x = 3
 	fmt.Println(z, pts[:6])
@@ -242,7 +249,26 @@ func library() {
 	fmt.Printf("%q\n", s)
 }
 
+// posts appends in the post statement of a loop, where the append is an
+// expression.
+func posts() {
+	var s []int
+	for i := 0; len(s) < 40; s = append(s, i*i) {
+		i++
+	}
+	t := []string{"a"}
+	var u []string
+	for ; len(t) < 5; t, u = append(t, "b"), t {
+	}
+	st := s
+	for i := 0; i < 3; st = st[:len(st)-1] {
+		i++
+	}
+	fmt.Println(s, t, u, len(st))
+}
+
 func main() {
+	posts()
 	zeros()
 	sharing()
 	arrays()

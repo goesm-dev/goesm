@@ -913,7 +913,8 @@ func (fe *funcEmitter) stmtExpr(s ast.Stmt) string {
 	// Temporaries the statement hoisted are declared with the function's.
 	fe.temps, fe.ir = c.temps, c.ir
 	body := strings.TrimSpace(w.String())
-	if strings.Count(body, "\n") == 0 && strings.HasSuffix(body, ";") && !strings.HasPrefix(stripMarks(body), "const ") && !strings.HasPrefix(stripMarks(body), "let ") {
+	bare := stripMarks(body)
+	if strings.Count(body, "\n") == 0 && strings.HasSuffix(body, ";") && !strings.HasPrefix(bare, "const ") && !strings.HasPrefix(bare, "let ") && !strings.HasPrefix(bare, "if ") {
 		return strings.TrimSuffix(body, ";")
 	}
 	if fe.async {

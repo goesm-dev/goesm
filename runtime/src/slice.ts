@@ -215,7 +215,7 @@ export function sliceToArrayPtr<T = any>(s: S<T>, n: number): T[] | null {
   const l = s === null ? 0 : s.$length;
   if (l < n) runtimePanic(`cannot convert slice with length ${l} to array or pointer to array with length ${n}`);
   if (s === null) return null;
-  const a = s.$array, off = s.$offset;
+  const a = made(s), off = s.$offset;
   if (off === 0 && s.$capacity === n && arrayCap(a) === n && !isBytes(a)) return a; // a Go array is a JS array
   let m = viewCache.get(a);
   if (m === undefined) viewCache.set(a, (m = new Map()));
