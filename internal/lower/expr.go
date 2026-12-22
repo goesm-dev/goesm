@@ -84,6 +84,9 @@ func (fe *funcEmitter) expr(e ast.Expr) string {
 		}
 		return constLit(tv.Value, tv.Type)
 	}
+	if fe.pe.pairs[e] {
+		return fe.pairExpr(e) // split64.go
+	}
 	switch e := e.(type) {
 	case *ast.ParenExpr:
 		return "(" + fe.expr(e.X) + ")"
@@ -1182,6 +1185,13 @@ func (fe *funcEmitter) intNumber(e ast.Expr) string {
 		return "$rt.intNumber(" + fe.expr(e) + ")"
 	}
 	if isBig(t) {
+		to := types.Typ[types.Int]
+		if !intKindSigned(t) {
+			to = types.Typ[types.Uint]
+		}
+		if s, ok := fe.pairNumber(e, to); ok {
+			return s
+		}
 		return "Number(" + fe.expr(e) + ")"
 	}
 	return fe.expr(e)
@@ -1329,9 +1339,6 @@ func (fe *funcEmitter) equal(tag string, tagT types.Type, e ast.Expr) string {
 }
 
 func (fe *funcEmitter) binary(e *ast.BinaryExpr) string {
-	if s, ok := fe.splitExpr(e); ok {
-		return s
-	}
 	xt, yt := fe.info.TypeOf(e.X), fe.info.TypeOf(e.Y)
 	switch e.Op {
 	case token.LAND, token.LOR:
@@ -1476,9 +1483,6 @@ func (fe *funcEmitter) cmpOperand(x ast.Expr) string {
 }
 
 func (fe *funcEmitter) unary(e *ast.UnaryExpr) string {
-	if s, ok := fe.splitExpr(e); ok {
-		return s
-	}
 	t := fe.info.TypeOf(e)
 	switch e.Op {
 	case token.AND:
@@ -2077,13 +2081,10 @@ func (fe *funcEmitter) args(e *ast.CallExpr, sig *types.Signature) string {
 func (fe *funcEmitter) conversion(e *ast.CallExpr, to types.Type) string {
 	arg := e.Args[0]
 	from := fe.info.TypeOf(arg)
-	if s, ok := fe.splitConversion(arg, to); ok {
+	if s, ok := fe.pairNumber(arg, to); ok {
 		return s
 	}
 	if s, ok := fe.stringBytesRead(arg); ok { // string(b)
-		return s
-	}
-	if s, ok := fe.splitExpr(e); ok {
 		return s
 	}
 	if isUnsafePointer(under(to)) {
@@ -2151,8 +2152,10 @@ func (fe *funcEmitter) conversion(e *ast.CallExpr, to types.Type) string {
 				}
 				return wrap("BigInt("+s+")", ii)
 			case fBig:
-				if ii.bits < 64 || fi.signed != ii.signed {
-					// BigInt.asIntN / asUintN of the narrower width.
+				if ii.bits <= 32 {
+					return wrap("$rt.lo64("+s+")", ii)
+				}
+				if fi.signed != ii.signed {
 					return "Number(" + bigWrap(s, ii) + ")"
 				}
 				return "Number(" + s + ")"

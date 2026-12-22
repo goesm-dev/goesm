@@ -321,6 +321,10 @@ func (fe *funcEmitter) defineVar(m string, v *types.Var, init string) {
 		return
 	}
 	n := fe.declare(v)
+	if fe.isSplit(v) {
+		fe.w.ln("%slet %s;", m, fe.splitDecl(v, init))
+		return
+	}
 	if fe.hoisted[v] {
 		if fe.boxed(v) {
 			init = "$rt.cell(" + init + ")"
@@ -760,6 +764,9 @@ func (fe *funcEmitter) lvalueOf(e ast.Expr, prepare int) lvalue {
 			return lvalue{get: "undefined", set: func(rhs string) string { return rhs }}
 		}
 		v := fe.info.Uses[x].(*types.Var)
+		if fe.isSplit(v) {
+			return lvalue{get: fe.splitRead(v), set: func(rhs string) string { return fe.splitSetter(v, rhs) }}
+		}
 		if _, isTP := types.Unalias(t).(*types.TypeParam); isTP && fe.boxed(v) {
 			n := fe.nameOf(v)
 			return lvalue{get: n + ".v", set: func(rhs string) string {
@@ -938,6 +945,17 @@ func (fe *funcEmitter) forStmt(s *ast.ForStmt, label string) {
 				decls = nil
 				break
 			}
+			if fe.isSplit(v) {
+				g := &pairGen{fe: fe}
+				hi, lo := g.value(as.Rhs[i], v.Type())
+				if len(g.pre) > 0 {
+					w.ln("%s%s;", fe.mark(as), strings.Join(g.pre, ", "))
+				}
+				fe.declare(v)
+				vh, vl := fe.splitNames(v)
+				decls = append(decls, vh+": number = "+hi, vl+": number = "+lo)
+				continue
+			}
 			val := fe.valueOf(as.Rhs[i], v.Type())
 			n := fe.declare(v)
 			if fe.boxed(v) {
@@ -1002,6 +1020,10 @@ func (fe *funcEmitter) rangeVars(s *ast.RangeStmt, key, val string, keyT, valT t
 				}
 				val := fe.convert(b.src, b.srcT, v.Type())
 				if fe.sharedRangeVars[v] {
+					if fe.isSplit(v) {
+						fe.w.ln("%s;", fe.splitSetter(v, val))
+						continue
+					}
 					fe.w.ln("%s;", fe.simpleLvalue(fe.varRef(v), v.Type()).set(val))
 					continue
 				}
@@ -1128,6 +1150,10 @@ func (fe *funcEmitter) rangeLoop(s *ast.RangeStmt, label string) {
 			return
 		}
 		// range over integer (Go 1.22)
+		if v := rangeIntVar(fe.info, s, fe.pe.split); v != nil && !fe.sharedRangeVars[v] {
+			fe.rangePair(s, v, m+lp)
+			return
+		}
 		i, n, key := fe.rangeKey(s), fe.tmp(), ""
 		if i == "" {
 			i, key = fe.tmp(), "-"
@@ -1541,11 +1567,11 @@ func (fe *funcEmitter) assignResults(tuple string) string {
 	case 0:
 		return "void 0"
 	case 1:
-		return fe.results[0] + " = " + tuple
+		return fe.resultSetter(0, tuple)
 	}
 	var parts []string
-	for i, r := range fe.results {
-		parts = append(parts, fmt.Sprintf("%s = %s[%d]", r, tuple, i))
+	for i := range fe.results {
+		parts = append(parts, fe.resultSetter(i, fmt.Sprintf("%s[%d]", tuple, i)))
 	}
 	return strings.Join(parts, ", ")
 }

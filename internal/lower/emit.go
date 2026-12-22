@@ -183,6 +183,9 @@ type pkgEmitter struct {
 	// split holds the int64 and uint64 locals of the function being
 	// lowered that live in two int32 halves (split64.go).
 	split map[*types.Var]bool
+	// pairs holds the operators and calls of the function being lowered
+	// that are computed on halves.
+	pairs map[ast.Expr]bool
 	// strBytes holds the []byte locals kept as strings, and strMarshal the
 	// json.Marshal calls defining them (see json.go).
 	strBytes   map[*types.Var]bool
