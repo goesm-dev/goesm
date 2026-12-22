@@ -360,9 +360,9 @@ export function appendIn<T = any>(s: S<T>, vals: T[], zero: () => T, own: boolea
 // appendSliceIn is appendIn1 for append(x, src...).
 export function appendSliceIn<T = any>(dst: S<T>, src: S<T>, zero: () => T, own: boolean): S<T> {
   if (own && dst !== null && src !== null && dst.$length + src.$length <= dst.$capacity) {
-    const n = dst.$length;
-    dst.$length = n + src.$length;
-    copyInto(dst.$array, dst.$offset + n, src.$array, src.$offset, src.$length);
+    const n = dst.$length, m = src.$length; // src may be dst
+    dst.$length = n + m;
+    copyInto(dst.$array, dst.$offset + n, src.$array, src.$offset, m);
     return dst;
   }
   return fresh(appendSlice(dst, src, zero), dst);

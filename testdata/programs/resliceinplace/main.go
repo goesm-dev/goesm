@@ -251,6 +251,32 @@ func operands() {
 	fmt.Println(x)
 }
 
+// A slice appended to itself copies the elements it had.
+func selfAppend() {
+	a := []int{1, 2, 3, 4, 5, 6, 7, 8}
+	x := a[:4]
+	for range 2 {
+		x = x[:len(x)-1]
+	}
+	x = append(x, x...)
+	fmt.Println(x, a)
+	b := []byte("abcdefgh")
+	y := b[:4]
+	for range 2 {
+		y = y[:len(y)-1]
+	}
+	y = append(y, y...)
+	fmt.Printf("%s %s\n", y, b)
+	var z []item
+	for i := range 3 {
+		z = append(z, item{i, "z"})
+	}
+	z = z[:2]
+	z = append(z, z...)
+	z[0].id = 9
+	fmt.Println(z)
+}
+
 func main() {
 	locals()
 	structs()
@@ -260,4 +286,5 @@ func main() {
 	fmt.Println(generic([][2]int{{1}, {2}, {3}}, 3))
 	panics()
 	operands()
+	selfAppend()
 }
