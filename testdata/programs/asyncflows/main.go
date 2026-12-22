@@ -225,6 +225,91 @@ func viaPointer() string {
 	return f("pointer")
 }
 
+// A factory called through a variable: only its result, which no variable
+// names, is the function called.
+func factory(s string) func(int) string {
+	return func(int) string { return slowString(s) }
+}
+
+func viaFactoryVar() string {
+	mk := factory
+	return mk("factory variable")(1)
+}
+
+type maker interface{ make(string) func(int) string }
+type factoryType struct{}
+
+func (factoryType) make(s string) func(int) string { return factory(s) }
+
+func viaFactoryMethod() string {
+	var m maker = factoryType{}
+	k := factoryType{}.make
+	return m.make("factory method ")(1) + k("factory method value")(1)
+}
+
+// A parameter of a function that is itself an argument.
+func apply(f func(func(int8) string) string) string {
+	return f(func(int8) string { return slowString("argument of an argument") })
+}
+
+func call(g func(int8) string) string { return g(1) }
+
+// A function type embedded in a struct, set by its method.
+type handler func(int16) string
+
+func (h *handler) set(f func(int16) string) { *h = f }
+
+type server struct{ handler }
+
+func viaEmbeddedFunc() string {
+	x := &server{func(int16) string { return "fast" }}
+	x.set(func(int16) string { return slowString("embedded function") })
+	var s interface{ set(func(int16) string) } = x
+	out := x.handler(1)
+	s.set(func(int16) string { return slowString(" and its method") })
+	return out + x.handler(1)
+}
+
+// A function type that differs only in the tags of a struct type.
+type tagged func(struct {
+	S string `json:"s"`
+}) string
+
+func untagged(x struct{ S string }) string { return slowString(x.S) }
+
+func viaTags() string {
+	fs := []tagged{untagged2()}
+	return fs[0](struct {
+		S string `json:"s"`
+	}{"tags"})
+}
+
+func untagged2() tagged { return tagged(untagged) }
+
+// Struct types with other tags, converted by value and by pointer.
+type plainStruct struct{ F func(int32) string }
+type taggedStruct struct {
+	F func(int32) string `json:"-"`
+}
+
+func viaTaggedStruct() string {
+	p := plainStruct{func(int32) string { return "fast" }}
+	(*taggedStruct)(&p).F = func(int32) string { return slowString("tagged struct") }
+	return p.F(1)
+}
+
+// An iterator called by a range clause over a type parameter.
+func collect[F ~func(yield func(string) bool)](f F) (s string) {
+	for x := range f {
+		s += x
+	}
+	return s
+}
+
+func viaRangeParam() string {
+	return collect(func(yield func(string) bool) { yield(slowString("iterator")) })
+}
+
 func main() {
 	var s setter = &holder{}
 	s.set(newSlow("interface method"))
@@ -269,4 +354,11 @@ func main() {
 	fmt.Println(viaMapFunc())
 	fmt.Println(viaPick())
 	fmt.Println(viaPointer())
+	fmt.Println(viaFactoryVar())
+	fmt.Println(viaFactoryMethod())
+	fmt.Println(apply(call))
+	fmt.Println(viaEmbeddedFunc())
+	fmt.Println(viaTags())
+	fmt.Println(viaTaggedStruct())
+	fmt.Println(viaRangeParam())
 }
