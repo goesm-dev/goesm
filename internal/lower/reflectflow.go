@@ -29,6 +29,7 @@ type reflectUses struct {
 	sets      bool // stores values in what a Value refers to
 	calls     bool // calls functions or methods
 	callsVals bool // calls functions other than methods it looks up
+	methods   bool // reaches a reflect.Method, whose Func it can set
 	makesFunc bool // makes functions (MakeFunc)
 	makesType bool // makes values of the parameter and result types of functions
 
@@ -68,6 +69,14 @@ func (s *nameSet) add(name string, known bool) bool {
 // named name.
 func (r *reflectUses) makesValue(name string) bool {
 	return r.values.has(name) || r.exprs && r.lookups.has(name)
+}
+
+// callsValues reports whether reflection may call a function value that it
+// read from a variable: the program calls one, or it calls methods, and
+// looks up those of reflect.Value that call one, or sets the Func of a
+// reflect.Method.
+func (r *reflectUses) callsValues() bool {
+	return r.callsVals || r.calls && (r.lookups.has("Call") || r.lookups.has("CallSlice") || r.sets && r.methods)
 }
 
 // typedPointers are the packages whose conversions of unsafe.Pointer, and
@@ -186,8 +195,9 @@ func (p *Program) reflectFunc(fn *types.Func) string {
 
 // callsMethod reports whether call, in body, is a call of the Call or
 // CallSlice of a reflect.Value that is always a method reflection looked up,
-// and passes it no function that only reflection reads: the arguments are
-// new values, or made of expressions of types other than interface types.
+// if nothing sets the Func of a reflect.Method (setsMethodFunc), and passes
+// it no function that only reflection reads: the arguments are new values,
+// or made of expressions of types other than interface types.
 func callsMethod(info *types.Info, body ast.Node, call *ast.CallExpr) bool {
 	sel, ok := ast.Unparen(call.Fun).(*ast.SelectorExpr)
 	if !ok || sel.Sel.Name != "Call" && sel.Sel.Name != "CallSlice" || len(call.Args) != 1 {
@@ -226,34 +236,56 @@ func callsMethod(info *types.Info, body ast.Node, call *ast.CallExpr) bool {
 
 // isMethodFunc reports whether e selects the Func of a reflect.Method.
 func isMethodFunc(info *types.Info, e ast.Expr) bool {
-	sel, ok := ast.Unparen(e).(*ast.SelectorExpr)
-	if !ok {
-		return false
-	}
-	v, ok := info.Uses[sel.Sel].(*types.Var)
-	return ok && v.IsField() && v.Name() == "Func" && v.Pkg() != nil && v.Pkg().Path() == "reflect"
+	v := selectedFunc(info, e)
+	return v != nil && v.Pkg() != nil && v.Pkg().Path() == "reflect"
 }
 
-// setsMethodFunc reports whether n makes a reflect.Method, or may set the
-// Func of one, which then need not be that of a method.
+// selectedFunc returns the field e selects if it may be the Func of a struct
+// that is convertible to a reflect.Method (isFuncValue), or nil.
+func selectedFunc(info *types.Info, e ast.Expr) *types.Var {
+	if sel, ok := ast.Unparen(e).(*ast.SelectorExpr); ok {
+		if v, ok := info.Uses[sel.Sel].(*types.Var); ok && isFuncValue(v) {
+			return v
+		}
+	}
+	return nil
+}
+
+// isFuncValue reports whether v is a field Func of type reflect.Value.
+func isFuncValue(v *types.Var) bool {
+	return v.IsField() && v.Name() == "Func" && isReflectType(v.Type(), "Value")
+}
+
+func isReflectType(t types.Type, name string) bool {
+	named, ok := types.Unalias(t).(*types.Named)
+	return ok && named.Obj().Name() == name && named.Obj().Pkg() != nil && named.Obj().Pkg().Path() == "reflect"
+}
+
+// setsMethodFunc reports whether n may set the Func of a reflect.Method, or
+// of a struct that is converted to one, which then need not be a method.
 func setsMethodFunc(info *types.Info, n ast.Node) bool {
+	sets := func(e ast.Expr) bool { return e != nil && selectedFunc(info, e) != nil }
 	switch n := n.(type) {
 	case *ast.CompositeLit:
 		if len(n.Elts) == 0 {
 			return false
 		}
-		t := info.TypeOf(n)
-		if ptr, ok := t.Underlying().(*types.Pointer); ok {
-			t = ptr.Elem()
+		t := info.TypeOf(n).Underlying()
+		if ptr, ok := t.(*types.Pointer); ok {
+			t = ptr.Elem().Underlying()
 		}
-		named, ok := types.Unalias(t).(*types.Named)
-		return ok && named.Obj().Name() == "Method" && named.Obj().Pkg() != nil && named.Obj().Pkg().Path() == "reflect"
+		st, ok := t.(*types.Struct)
+		for i := 0; ok && i < st.NumFields(); i++ {
+			if isFuncValue(st.Field(i)) {
+				return true
+			}
+		}
 	case *ast.AssignStmt:
-		return slices.ContainsFunc(n.Lhs, func(l ast.Expr) bool { return isMethodFunc(info, l) })
+		return slices.ContainsFunc(n.Lhs, sets)
 	case *ast.RangeStmt:
-		return n.Tok == token.ASSIGN && (n.Key != nil && isMethodFunc(info, n.Key) || n.Value != nil && isMethodFunc(info, n.Value))
+		return sets(n.Key) || sets(n.Value)
 	case *ast.UnaryExpr:
-		return n.Op == token.AND && isMethodFunc(info, n.X)
+		return n.Op == token.AND && sets(n.X)
 	}
 	return false
 }

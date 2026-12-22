@@ -311,7 +311,12 @@ func (p *Program) reachFrom(leftOut map[string]bool) {
 	// The types stored in interface values by reachable code (and what
 	// reflection reaches from them): an interface call reaches only their
 	// methods.
+	recheckFields := func() {} // set below
 	stored := p.newIfaceTypes(p.liveReflects, func(t types.Type, fn *types.Func) {
+		if isReflectType(t, "Method") && !p.liveReflects.methods {
+			p.liveReflects.methods = true
+			recheckFields()
+		}
 		fn = fn.Origin()
 		if p.storedMethods[fn] {
 			return
@@ -395,7 +400,7 @@ func (p *Program) reachFrom(leftOut map[string]bool) {
 	}
 	paramAsserted := false
 	callable := func(f *types.Var) bool {
-		if p.liveReflects.callsVals || p.liveReflects.calls && p.msets.MethodSet(f.Type()).Len() > 0 {
+		if p.liveReflects.callsValues() || p.liveReflects.calls && p.msets.MethodSet(f.Type()).Len() > 0 {
 			return true
 		}
 		for _, t := range asserted {
@@ -412,7 +417,7 @@ func (p *Program) reachFrom(leftOut map[string]bool) {
 		}
 		return false
 	}
-	recheckFields := func() {
+	recheckFields = func() {
 		for f := range pendingField {
 			if callable(f) {
 				liveField(f)

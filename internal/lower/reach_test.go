@@ -176,9 +176,18 @@ func yesAddress(m *reflect.Method) *reflect.Value { return &m.Func }
 
 type own struct{ Func reflect.Value }
 
-func noOther(v reflect.Value) {
-	o := own{v}
-	o.Func = v
+func yesConverted(v reflect.Value) { _ = own{v} }
+
+func yesDefined(o own, v reflect.Value) { o.Func = v }
+
+type other struct {
+	Func  func()
+	Value reflect.Value
+}
+
+func noOther(f func(), v reflect.Value) {
+	o := other{f, v}
+	o.Func, o.Value = f, v
 }
 
 func noRead(m reflect.Method) reflect.Value {

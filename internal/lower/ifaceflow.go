@@ -105,13 +105,54 @@ func (s *ifaceTypes) conv(src, dst types.Type) {
 	}
 }
 
-// addInst adds the type arguments of an instantiation.
+// addInst adds the type arguments of an instantiation, whose code may store
+// their values in interface values. A type without methods has no code, as
+// iter.Seq, unless another generic type is part of it.
 func (s *ifaceTypes) addInst(inst types.Instance) {
+	if t, ok := inst.Type.(*types.Named); ok && t.NumMethods() == 0 && !hasInstance(t.Origin().Underlying()) {
+		return
+	}
 	for i := 0; i < inst.TypeArgs.Len(); i++ {
 		if t := inst.TypeArgs.At(i); !isIface(t) {
 			s.addStored(t)
 		}
 	}
+}
+
+// hasInstance reports whether t, the underlying type of a generic type, is
+// made of types that may be instances of generic types: any named types.
+func hasInstance(t types.Type) bool {
+	switch t := types.Unalias(t).(type) {
+	case *types.Basic, *types.TypeParam:
+		return false
+	case *types.Pointer:
+		return hasInstance(t.Elem())
+	case *types.Slice:
+		return hasInstance(t.Elem())
+	case *types.Array:
+		return hasInstance(t.Elem())
+	case *types.Chan:
+		return hasInstance(t.Elem())
+	case *types.Map:
+		return hasInstance(t.Key()) || hasInstance(t.Elem())
+	case *types.Struct:
+		for i := 0; i < t.NumFields(); i++ {
+			if hasInstance(t.Field(i).Type()) {
+				return true
+			}
+		}
+		return false
+	case *types.Signature:
+		for _, tup := range []*types.Tuple{t.Params(), t.Results()} {
+			for i := 0; i < tup.Len(); i++ {
+				if hasInstance(tup.At(i).Type()) {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	return true // a named type or an interface type
 }
 
 // addStored adds t, the type of a value stored in an interface value.
