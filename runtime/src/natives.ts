@@ -2310,13 +2310,17 @@ export function native$fmt$writeStd(fd: number, s: string): string {
 
 // ---- internal/godebug and runtime/debug ----
 
-// GODEBUG settings come from the host's environment at start-up; goesm has
-// no default GODEBUG of its own, and no runtime metrics.
-export function native$internal$godebug$writeStderr(b: Slice<number> | null): void {
-  if (b === null) return;
-  let s = "";
-  for (let i = 0; i < b.$length; i++) s += String.fromCharCode(b.$array[b.$offset + i]);
-  writeStd(2, s);
+// GODEBUG settings come from the host's environment at start-up, and goesm has
+// no default GODEBUG of its own. The last setting of a name counts. One with a
+// pattern of the call stacks it is for (name=value#pattern) is off, as there
+// are no call stacks to match.
+let godebug: string | null = null;
+export function native$internal$godebug$value(name: string): string {
+  godebug ??= "," + fromJSString(gproc?.env?.GODEBUG ?? "");
+  const i = godebug.lastIndexOf("," + name + "=");
+  if (i < 0) return "";
+  const v = godebug.slice(i + name.length + 2).split(",", 1)[0];
+  return v.includes("#") ? "" : v;
 }
 // crypto/internal/fips140's service indicator and crypto/fips140's bypass
 // flag are per-goroutine in gc; goroutines never run in parallel here, and
@@ -2363,11 +2367,6 @@ export function native$crypto$internal$boring$sig$StandardCrypto(): void {}
 export function native$crypto$fips140$setBypass(): void { fipsBypass = true; }
 export function native$crypto$fips140$isBypassed(): boolean { return fipsBypass; }
 export function native$crypto$fips140$unsetBypass(): void { fipsBypass = false; }
-export function native$internal$godebug$setUpdate(update: (def: string, env: string) => void): void {
-  update(fromJSString(""), fromJSString(gproc?.env?.GODEBUG ?? ""));
-}
-export function native$internal$godebug$registerMetric(_name: string, _read: () => bigint): void {}
-export function native$internal$godebug$setNewIncNonDefault(_f: (name: string) => () => void): void {}
 
 // The runtime/debug knobs have nothing to tune in a JS host: each setter
 // records its value and returns the previous one.

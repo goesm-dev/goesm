@@ -307,12 +307,6 @@ var effFree = map[string]bool{
 	// nothing reads changes nothing (net/netip's z4 and z6noz, which kept
 	// unique, sync and their types in every program importing net/url).
 	"unique.Make": true,
-	// internal/godebug's init hands the runtime its update function, which
-	// fills the cache that only lookup reads; the patch of godebug.go calls
-	// it again before the first lookup, so the init runs only if a variable
-	// it assigns is used (it assigns none).
-	"internal/godebug.setUpdate":           true,
-	"internal/godebug.setNewIncNonDefault": true,
 	// reflect hands the runtime TypeOf for the errors of its JSON decoder
 	// (goesmTypeOf), which only matters once a program can look at a Type:
 	// toType and Value.Type read goesmTypeOf.
@@ -433,17 +427,13 @@ var effFree = map[string]bool{
 	// constants, leaves the server out.
 	"net/http.hostSetServer": true,
 	// Reading the environment: os.Getenv and syscall.Getenv copy it once
-	// (under a sync.Once), and a GODEBUG setting is looked up once and
-	// cached. Its only output, the stack GODEBUG's bisect patterns print,
-	// is a debugging tool, and IncNonDefault counts for runtime/metrics.
-	// The initializers that read a setting or a variable
+	// (under a sync.Once), and a GODEBUG setting reads the one the program
+	// started with. The initializers that read a setting or a variable
 	// (http2.DebugGoroutines, crypto/fips140's enabled, net/http's
-	// httpmuxgo121 in init) kept godebug's table and bisect in every
-	// program importing net/http.
-	"os.Getenv":                                 true,
-	"syscall.Getenv":                            true,
-	"(*internal/godebug.Setting).Value":         true,
-	"(*internal/godebug.Setting).IncNonDefault": true,
+	// httpmuxgo121 in init) are in every program importing net/http.
+	"os.Getenv":              true,
+	"syscall.Getenv":         true,
+	"internal/godebug.value": true,
 }
 
 // constPattern reports whether call compiles a regular expression that is
