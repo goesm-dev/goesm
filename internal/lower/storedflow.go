@@ -155,9 +155,10 @@ func (s *storedFlow) flow(from, to *ifaceNode) {
 }
 
 // retype records that code reads or stores the values that one of type t
-// contains or refers to as those of another type: it converts a pointer of
-// type t from or to an unsafe.Pointer, or passes one to a function that a
-// //go:linkname directive declares with other types.
+// contains or refers to, or that a function in it takes and returns, as those
+// of another type: it converts a pointer of type t from or to an
+// unsafe.Pointer, or passes one to a function that a //go:linkname directive
+// declares with other types.
 func (s *storedFlow) retype(t types.Type) {
 	s.each([]types.Type{t}, func(ts []types.Type) {
 		var walk func(t types.Type)
@@ -174,6 +175,9 @@ func (s *storedFlow) retype(t types.Type) {
 			case *types.Interface:
 				s.flow(s.node(t), s.other)
 				s.flow(s.other, s.node(t))
+			case *types.Signature:
+				walk(u.Params())
+				walk(u.Results())
 			case *types.Tuple:
 				for i := 0; i < u.Len(); i++ {
 					walk(u.At(i).Type())

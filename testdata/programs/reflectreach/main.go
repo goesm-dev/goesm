@@ -51,6 +51,10 @@ type viaUnsafe int
 
 func (viaUnsafe) String() string { return "viaUnsafe" }
 
+type viaFunc int
+
+func (viaFunc) String() string { return "viaFunc" }
+
 type viaChan int
 
 func (viaChan) String() string { return "viaChan" }
@@ -112,6 +116,13 @@ func interfaces() {
 		a := struct{ V first }{held[viaUnsafe]{1}}
 		b := (*struct{ V second })(unsafe.Pointer(&a))
 		fmt.Println(b.V)
+	}
+	{
+		type first interface{ mark() }
+		type second interface{ mark() }
+		f := func(v first) { fmt.Println(v) }
+		g := (*func(second))(unsafe.Pointer(&f))
+		(*g)(held[viaFunc]{1})
 	}
 	{
 		type elem interface{ mark() }
