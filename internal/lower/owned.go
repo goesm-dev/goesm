@@ -27,6 +27,14 @@ import (
 // by the appends and cleared by those uses and assignments, so that a
 // variable can be passed to a function, returned or stored and keep being
 // appended to: the next append after such a use makes a new header again.
+//
+// The elements of a slice of structs or arrays are JS objects. An append
+// that grows the slice copies them, since other slices of the old array keep
+// it, unless the variable also owns its elements: it does once an append of
+// its own made the array, until the use of the variable copies its header,
+// slices it (y := x[i:j]) or takes the address of an element or of a part of
+// one (&x[i], a pointer method called on x[i]). The flag of such a variable is
+// a number: 1 if it owns its header, 3 if it owns the elements too.
 
 // ownedSlices are the local slice variables of a function declaration and
 // its function literals that can own their headers.
@@ -41,6 +49,9 @@ type ownedSlices struct {
 	appends map[*ast.AssignStmt]*types.Var
 	escapes map[*ast.Ident]*types.Var
 	resets  map[ast.Stmt][]*types.Var
+	// shares are the uses after which another variable may hold an element
+	// of a variable that still owns its header.
+	shares map[*ast.Ident]*types.Var
 }
 
 // findOwnedSlices finds the slice variables of fd that can own their
@@ -52,6 +63,7 @@ func (pe *pkgEmitter) findOwnedSlices(fd *ast.FuncDecl) *ownedSlices {
 		appends: map[*ast.AssignStmt]*types.Var{},
 		escapes: map[*ast.Ident]*types.Var{},
 		resets:  map[ast.Stmt][]*types.Var{},
+		shares:  map[*ast.Ident]*types.Var{},
 	}
 	pe.ownedIn(o, fd.Recv, fd.Type, fd.Body)
 	ast.Inspect(fd.Body, func(n ast.Node) bool {
@@ -196,6 +208,13 @@ func (pe *pkgEmitter) ownedIn(o *ownedSlices, recv *ast.FieldList, ft *ast.FuncT
 	escapes := map[*ast.Ident]*types.Var{}
 	resets := map[ast.Stmt][]*types.Var{}
 	allowed := map[*ast.Ident]bool{} // the uses that keep a header owned
+	shares := map[*ast.Ident]*types.Var{}
+	resliced := map[ast.Expr]bool{} // the right sides of x = x[i:j]
+	share := func(e ast.Expr) {
+		if v := varOf(e); v != nil {
+			shares[ast.Unparen(e).(*ast.Ident)] = v
+		}
+	}
 	allow := func(e ast.Expr) {
 		if varOf(e) != nil {
 			allowed[ast.Unparen(e).(*ast.Ident)] = true
@@ -214,6 +233,7 @@ func (pe *pkgEmitter) ownedIn(o *ownedSlices, recv *ast.FieldList, ft *ast.FuncT
 		}
 	}
 	inspectBody(func(n ast.Node) bool {
+		share(elementRef(info, n))
 		switch n := n.(type) {
 		case *ast.ForStmt:
 			if n.Init != nil {
@@ -251,6 +271,7 @@ func (pe *pkgEmitter) ownedIn(o *ownedSlices, recv *ast.FieldList, ft *ast.FuncT
 					if x := selfAppendOrSlice(info, n.Rhs[i]); x != nil && varOf(x) == v {
 						appends[n] = v
 						allow(x)
+						resliced[ast.Unparen(n.Rhs[i])] = true
 						if inLoop[n] || !isSliceExpr(n.Rhs[i]) {
 							used[v] = true
 						}
@@ -309,6 +330,9 @@ func (pe *pkgEmitter) ownedIn(o *ownedSlices, recv *ast.FieldList, ft *ast.FuncT
 			allow(n.X)
 		case *ast.SliceExpr:
 			allow(n.X) // a new header
+			if !resliced[n] {
+				share(n.X)
+			}
 		case *ast.BinaryExpr:
 			if (n.Op == token.EQL || n.Op == token.NEQ) && (isNilIdent(info, n.X) || isNilIdent(info, n.Y)) {
 				allow(n.X)
@@ -342,6 +366,11 @@ func (pe *pkgEmitter) ownedIn(o *ownedSlices, recv *ast.FieldList, ft *ast.FuncT
 			o.escapes[id] = v
 		}
 	}
+	for id, v := range shares {
+		if used[v] && pe.holdsObjects(v.Type()) {
+			o.shares[id] = v
+		}
+	}
 	for s, vs := range resets {
 		for _, v := range vs {
 			if used[v] {
@@ -349,6 +378,48 @@ func (pe *pkgEmitter) ownedIn(o *ownedSlices, recv *ast.FieldList, ft *ast.FuncT
 			}
 		}
 	}
+}
+
+// holdsObjects reports whether the elements of slice type t are structs or
+// arrays, or may be (a type parameter).
+func (pe *pkgEmitter) holdsObjects(t types.Type) bool {
+	e := under(t).(*types.Slice).Elem()
+	return isTypeParam(e) || isAggregate(e)
+}
+
+// elementRef returns the slice x if node n makes a reference to an element
+// of x or to a part of one: &x[i], &x[i].f, x[i].arr[:] or a pointer method
+// of x[i].
+func elementRef(info *types.Info, n ast.Node) ast.Expr {
+	var e ast.Expr
+	switch n := n.(type) {
+	case *ast.UnaryExpr:
+		if n.Op == token.AND {
+			e = n.X
+		}
+	case *ast.SliceExpr:
+		if _, ok := under(info.TypeOf(n.X)).(*types.Array); ok {
+			e = n.X
+		}
+	case *ast.SelectorExpr:
+		if sel, ok := info.Selections[n]; ok && sel.Kind() == types.MethodVal && isPtrRecv(sel.Obj().(*types.Func)) {
+			e = n.X
+		}
+	}
+	for e != nil {
+		switch x := ast.Unparen(e).(type) {
+		case *ast.SelectorExpr:
+			e = x.X
+		case *ast.IndexExpr:
+			if _, ok := under(info.TypeOf(x.X)).(*types.Slice); ok {
+				return x.X
+			}
+			e = x.X
+		default:
+			return nil
+		}
+	}
+	return nil
 }
 
 // selfAppendOrSlice returns the slice x of append(x, ...) and of x[i:j], or
@@ -383,7 +454,7 @@ func (fe *funcEmitter) declareOwned(body *ast.BlockStmt) {
 	for _, v := range o.vars[body] {
 		n := fe.declareName(jsName(v.Name()) + "$own")
 		o.flags[v] = n
-		fe.w.ln("let %s = false;", n)
+		fe.w.ln("let %s = %s;", n, fe.pe.notOwned(v.Type()))
 	}
 }
 
@@ -391,10 +462,36 @@ func (fe *funcEmitter) declareOwned(body *ast.BlockStmt) {
 // the use may copy its header.
 func (fe *funcEmitter) ownedEscape(id *ast.Ident, v *types.Var, ref string) string {
 	o := fe.pe.owned
-	if o == nil || o.escapes[id] != v || o.flags[v] == "" {
+	if o == nil || o.flags[v] == "" {
 		return ref
 	}
-	return "(" + o.flags[v] + " = false, " + ref + ")"
+	switch v {
+	case o.escapes[id]:
+		return "(" + o.flags[v] + " = " + fe.pe.notOwned(v.Type()) + ", " + ref + ")"
+	case o.shares[id]:
+		return "(" + o.flags[v] + " &= 1, " + ref + ")"
+	}
+	return ref
+}
+
+// notOwned is the flag of a slice of type t that owns nothing.
+func (pe *pkgEmitter) notOwned(t types.Type) string {
+	if pe.holdsObjects(t) {
+		return "0"
+	}
+	return "false"
+}
+
+// nowOwned is the flag of a slice of type t after e, append(x, ...) or
+// x[i:j], in place (inPlace), which was flag before.
+func (fe *funcEmitter) nowOwned(e ast.Expr, t types.Type, flag string) string {
+	switch {
+	case !fe.pe.holdsObjects(t):
+		return "true"
+	case isSliceExpr(e):
+		return flag + " || 1"
+	}
+	return "$rt.$R.r1"
 }
 
 // ownedAppend lowers s, x = append(x, ...) or x = x[i:j], of a variable that
@@ -412,7 +509,7 @@ func (fe *funcEmitter) ownedAppend(s *ast.AssignStmt, m string) bool {
 	}
 	flag, x := o.flags[v], fe.varRef(v)
 	fe.w.ln("%s%s = %s%s;", m, x, fe.mark(ast.Unparen(s.Rhs[0])), fe.inPlace(s.Rhs[0], v.Type(), x, flag))
-	fe.w.ln("%s = true;", flag)
+	fe.w.ln("%s = %s;", flag, fe.nowOwned(s.Rhs[0], v.Type(), flag))
 	return true
 }
 
@@ -443,7 +540,10 @@ func (fe *funcEmitter) inPlace(e ast.Expr, t types.Type, x, flag string) string 
 		if isTypeParam(st) {
 			src += " as any" // ~string | ~[]byte: toArray handles both
 		}
-		return "$rt.appendIn<" + ts + ">(" + x + ", $rt.toArray(" + src + "), " + zero + ", " + flag + et + ")"
+		if et == "" {
+			return "$rt.appendIn<" + ts + ">(" + x + ", $rt.toArray(" + src + "), " + zero + ", " + flag + ")"
+		}
+		return "$rt.appendNewIn<" + ts + ">(" + x + ", $rt.copies(" + src + et + "), " + zero + ", " + flag + et + ")"
 	}
 	if len(call.Args) == 2 {
 		v := fe.valueOf(call.Args[1], elem)
@@ -459,7 +559,10 @@ func (fe *funcEmitter) inPlace(e ast.Expr, t types.Type, x, flag string) string 
 		}
 		vals += fe.valueOf(a, elem)
 	}
-	return "$rt.appendIn<" + ts + ">(" + x + ", [" + vals + "], " + zero + ", " + flag + et + ")"
+	if et != "" {
+		return "$rt.appendNewIn<" + ts + ">(" + x + ", [" + vals + "], " + zero + ", " + flag + et + ")"
+	}
+	return "$rt.appendIn<" + ts + ">(" + x + ", [" + vals + "], " + zero + ", " + flag + ")"
 }
 
 // ownedResets clears the flags of the variables and fields s assigns
@@ -468,13 +571,13 @@ func (fe *funcEmitter) ownedResets(s ast.Stmt) {
 	if o := fe.pe.owned; o != nil {
 		for _, v := range o.resets[s] {
 			if n := o.flags[v]; n != "" {
-				fe.w.ln("%s = false;", n)
+				fe.w.ln("%s = %s;", n, fe.pe.notOwned(v.Type()))
 			}
 		}
 	}
 	for _, sel := range fe.pe.fieldOwnership().resets[s] {
 		obj, prop := fe.fieldBase(sel)
-		fe.w.ln("%s.%s$own = false;", obj, prop)
+		fe.w.ln("%s.%s$own = %s;", obj, prop, fe.pe.notOwned(fe.info.TypeOf(sel)))
 	}
 }
 
@@ -500,6 +603,7 @@ type ownedFields struct {
 	appends map[*ast.AssignStmt]*ast.SelectorExpr
 	escapes map[*ast.SelectorExpr]bool
 	resets  map[ast.Stmt][]*ast.SelectorExpr
+	shares  map[*ast.SelectorExpr]bool
 }
 
 // fieldOwnership finds the fields of the package that can own their
@@ -513,6 +617,7 @@ func (pe *pkgEmitter) fieldOwnership() *ownedFields {
 		appends: map[*ast.AssignStmt]*ast.SelectorExpr{},
 		escapes: map[*ast.SelectorExpr]bool{},
 		resets:  map[ast.Stmt][]*ast.SelectorExpr{},
+		shares:  map[*ast.SelectorExpr]bool{},
 	}
 	pe.ownFields = o
 	info := pe.info
@@ -590,7 +695,15 @@ func (pe *pkgEmitter) fieldOwnership() *ownedFields {
 	appends := map[*ast.AssignStmt]*ast.SelectorExpr{}
 	resets := map[ast.Stmt][]*ast.SelectorExpr{}
 	allowed := map[*ast.SelectorExpr]bool{}
-	var uses []*ast.SelectorExpr
+	var uses, shares []*ast.SelectorExpr
+	resliced := map[ast.Expr]bool{}
+	share := func(e ast.Expr) {
+		if e != nil {
+			if f, s := fieldOf(e); f != nil {
+				shares = append(shares, s)
+			}
+		}
+	}
 	allow := func(e ast.Expr) {
 		if f, s := fieldOf(e); f != nil {
 			allowed[s] = true
@@ -607,6 +720,7 @@ func (pe *pkgEmitter) fieldOwnership() *ownedFields {
 	}
 	for _, file := range pe.pkg.Syntax {
 		ast.Inspect(file, func(n ast.Node) bool {
+			share(elementRef(info, n))
 			switch n := n.(type) {
 			case *ast.ForStmt:
 				if n.Init != nil {
@@ -643,6 +757,7 @@ func (pe *pkgEmitter) fieldOwnership() *ownedFields {
 						if f2, s2 := fieldOf(x); f2 == f && pe.selBase(s2) == pe.selBase(s) && callFree(info, operands(n.Rhs[i])) {
 							appends[n] = s
 							allowed[s2] = true
+							resliced[ast.Unparen(n.Rhs[i])] = true
 							continue
 						}
 					}
@@ -671,6 +786,9 @@ func (pe *pkgEmitter) fieldOwnership() *ownedFields {
 				allow(n.X)
 			case *ast.SliceExpr:
 				allow(n.X)
+				if !resliced[n] {
+					share(n.X)
+				}
 			case *ast.BinaryExpr:
 				if n.Op == token.EQL || n.Op == token.NEQ {
 					if isNilIdent(info, n.X) || isNilIdent(info, n.Y) {
@@ -706,6 +824,11 @@ func (pe *pkgEmitter) fieldOwnership() *ownedFields {
 	for _, s := range uses {
 		if used[fieldOfSel(s)] && !allowed[s] {
 			o.escapes[s] = true
+		}
+	}
+	for _, s := range shares {
+		if used[fieldOfSel(s)] && pe.holdsObjects(info.TypeOf(s)) {
+			o.shares[s] = true
 		}
 	}
 	for st, ss := range resets {
@@ -796,10 +919,14 @@ func (pe *pkgEmitter) ownedField(s *types.Struct, i int) bool {
 // fieldEscape returns the read prop of obj at s, clearing the field's flag
 // if the use may copy its header.
 func (fe *funcEmitter) fieldEscape(s *ast.SelectorExpr, obj, prop string) string {
-	if !fe.pe.fieldOwnership().escapes[s] {
-		return obj + "." + prop
+	o, f := fe.pe.fieldOwnership(), obj+"."+prop
+	switch {
+	case o.escapes[s]:
+		return "(" + f + "$own = " + fe.pe.notOwned(fe.info.TypeOf(s)) + ", " + f + ")"
+	case o.shares[s]:
+		return "(" + f + "$own &= 1, " + f + ")"
 	}
-	return "(" + obj + "." + prop + "$own = false, " + obj + "." + prop + ")"
+	return f
 }
 
 // ownedFieldAppend is ownedAppend for x.f = append(x.f, ...) and
@@ -812,6 +939,6 @@ func (fe *funcEmitter) ownedFieldAppend(s *ast.AssignStmt, m string) bool {
 	obj, prop := fe.fieldBase(sel)
 	x, flag := obj+"."+prop, obj+"."+prop+"$own"
 	fe.w.ln("%s%s = %s%s;", m, x, fe.mark(ast.Unparen(s.Rhs[0])), fe.inPlace(s.Rhs[0], fe.info.TypeOf(sel), x, flag))
-	fe.w.ln("%s = true;", flag)
+	fe.w.ln("%s = %s;", flag, fe.nowOwned(s.Rhs[0], fe.info.TypeOf(sel), flag))
 	return true
 }
