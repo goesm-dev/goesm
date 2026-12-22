@@ -3,4 +3,4 @@
 # mise tool: build.sh installs it with `go install` under Go 1.21, the Go it
 # compiles against.
 [tools]
-tinygo = "0.42.0"
+tinygo = "0.45.0"

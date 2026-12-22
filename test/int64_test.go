@@ -128,7 +128,12 @@ func run(name string, f fn) {
 		b := us[(i*5+3)%len(us)]
 		func() {
 			defer func() {
-				if e := recover(); e != nil {
+				e := fmt.Sprint(recover())
+				switch e {
+				case "<nil>":
+				case "runtime error: integer divide by zero", "runtime error: negative shift amount":
+					fmt.Println(name, i, "panic") // either, if both operands of an operator panic
+				default:
 					fmt.Println(name, i, "panic:", e)
 				}
 			}()
@@ -167,8 +172,9 @@ func newInt64Program(seed uint64, n int) []int64Func {
 }
 
 // int64Gen writes a random function. Its expressions have no effects but
-// panics (of a division by zero or a negative shift count), as Go leaves
-// the order of an effect and a variable's use in one expression open.
+// panics (of a division by zero or a negative shift count, which count as the
+// same), as Go leaves the order of an effect and a variable's use in one
+// expression open.
 type int64Gen struct {
 	r     *rand.Rand
 	funcs []int64Func // the functions it may call

@@ -347,8 +347,14 @@ func (pe *pkgEmitter) emitStructClass(name string, s *types.Struct, named *types
 			}
 		case named != nil && pe.ownedField(s, i):
 			// A copy gets a header of its own (owned.go).
+			assigns = append(assigns, fmt.Sprintf("this.%s$own = %s;", prop, pe.notOwned(f.Type())))
+			if pe.holdsObjects(f.Type()) { // the copy has the elements too
+				w.ln("declare %s$own: number;", prop)
+				clones = append(clones, fmt.Sprintf("(%s$own &= 1, $rt.sliceHeader(%s))", src, src))
+				sets = append(sets, fmt.Sprintf("%s$own &= 1; %s$own &= 1; %s = $rt.sliceHeader(%s);", src, dst, src, dst))
+				continue
+			}
 			w.ln("declare %s$own: boolean;", prop)
-			assigns = append(assigns, fmt.Sprintf("this.%s$own = false;", prop))
 			clones = append(clones, "$rt.sliceHeader("+src+")")
 			sets = append(sets, fmt.Sprintf("this.%s = $rt.sliceHeader(%s);", prop, dst))
 		default:
@@ -515,10 +521,10 @@ func (pe *pkgEmitter) emitFuncDecl(file *ast.File, fd *ast.FuncDecl) {
 	}
 	if fd.Body == nil || pe.std && natives.Override(fn.FullName()) {
 		// Standard library functions without a Go body (assembly,
-		// linkname, goesm replacements) are implemented by the runtime's
-		// natives.
+		// linkname, goesm replacements) and those of goesm's patches are
+		// implemented by the runtime's natives.
 		switch {
-		case !pe.std:
+		case !pe.std && !natives.PatchFile(pe.prog.Fset.Position(fd.Pos()).Filename):
 			pe.errorf(fd.Pos(), "function %s has no Go body (assembly or linkname); goesm implements such functions only for the standard library", fn.FullName())
 		case !goesmruntime.HasNative(fn.FullName()):
 			pe.errorf(fd.Pos(), "function %s has no Go body and no native implementation", fn.FullName())
@@ -620,14 +626,16 @@ func (pe *pkgEmitter) emitFuncBody(w *writer, file *ast.File, fd *ast.FuncDecl, 
 	w.indent++
 	pe.byteBools, pe.byteBoolMakes = byteBools(pe.info, fd.Body)
 	pe.inBounds, pe.hdrLoops = inBoundsIndices(pe.info, fd.Body)
-	pe.scalar = scalarRangeVars(pe.info, fd.Body)
+	pe.scalar = pe.scalarRangeVars(fd.Body)
+	pe.moved = pe.movedVars(fd)
 	pe.split, pe.pairs = split64Vars(pe.info, fd.Recv, fd.Type.Params, fd.Type.Results, fd.Body, pe.prog.boxed, pe.prog.hot[fn], pe.prog.split64)
+	pe.int32s = int32Vars(pe.info, fd, pe.prog.boxed, pe.pairs)
 	pe.strBytes, pe.strMarshal = stringBytesVars(pe.info, fd.Body, pe.prog.boxed, fe.callBlocks)
 	pe.freshIfaces = freshIfaceVars(pe.info, fd.Body)
 	pe.owned = pe.findOwnedSlices(fd)
 	fe.funcBody(fd.Recv, fd.Type, fd.Body, sig)
 	pe.byteBools, pe.byteBoolMakes, pe.inBounds, pe.hdrLoops, pe.split, pe.pairs, pe.scalar = nil, nil, nil, nil, nil, nil, nil
-	pe.owned = nil
+	pe.owned, pe.moved, pe.int32s = nil, nil, nil
 	pe.strBytes, pe.strMarshal, pe.freshIfaces = nil, nil, nil
 	w.indent--
 	w.ln("}")

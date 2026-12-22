@@ -6,12 +6,11 @@ import (
 	"testing"
 )
 
-// TestGODEBUG runs testdata/programs/hostinit with GODEBUG set: goesm reads
-// the settings at the first lookup of one rather than in internal/godebug's
-// init, which it leaves out with the settings when nothing looks one up.
+// TestGODEBUG runs testdata/programs/hostinit with GODEBUG set: the last
+// setting of a name counts, and one with a pattern of the call stacks it is
+// for is off, as goesm has no call stacks.
 func TestGODEBUG(t *testing.T) {
 	requireNode(t)
-	t.Setenv("GODEBUG", "urlmaxqueryparams=2")
 	dir := testdata("programs")
 	bin := filepath.Join(t.TempDir(), "hostinit")
 	build := exec.Command("go", "build", "-o", bin, "./hostinit")
@@ -19,12 +18,28 @@ func TestGODEBUG(t *testing.T) {
 	if out, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("go build: %v\n%s", err, out)
 	}
-	want := runProgram(t, bin)
-	got := runProgram(t, "node", buildPkg(t, dir, "./hostinit"))
-	if got != want {
-		t.Errorf("got %+v, native Go %+v", got, want)
+	js := buildPkg(t, dir, "./hostinit")
+	for _, c := range []struct {
+		godebug string
+		limits  bool // the setting limits the query to 2 parameters
+	}{
+		{"urlmaxqueryparams=2", true},
+		{"urlmaxqueryparams=100,http2server=0,urlmaxqueryparams=2,urlmaxqueryparam=100", true},
+		{"urlmaxqueryparams=2,urlmaxqueryparams=100", false},
+		{"xurlmaxqueryparams=2,urlmaxqueryparams", false},
+	} {
+		t.Setenv("GODEBUG", c.godebug)
+		want := runProgram(t, bin)
+		if got := runProgram(t, "node", js); got != want {
+			t.Errorf("GODEBUG=%s: got %+v, native Go %+v", c.godebug, got, want)
+		}
+		if limits := want.stdout[:2] == "0 "; limits != c.limits {
+			t.Errorf("GODEBUG=%s: native Go printed %q", c.godebug, want.stdout)
+		}
 	}
-	if want.stdout[:2] != "0 " {
-		t.Errorf("native Go ignored GODEBUG: %q", want.stdout)
+	// Native Go turns this one on for some call stacks and prints them.
+	t.Setenv("GODEBUG", "urlmaxqueryparams=2#1")
+	if got := runProgram(t, "node", js); got.stdout[:2] != "3 " || got.stderr != "" {
+		t.Errorf("a setting with a pattern: got %+v", got)
 	}
 }

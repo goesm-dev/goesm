@@ -1,0 +1,34 @@
+// The opaque API (see buf.gen.yaml), with a field that is decoded when it is
+// read.
+edition = "2023";
+
+package opaque.v1;
+
+option go_package = "usecases/gen/opaque/v1;opaquev1";
+
+message Doc {
+  string title = 1;
+  int64 version = 2 [features.field_presence = IMPLICIT];
+  repeated string tags = 3;
+  repeated Doc children = 4;
+  Meta meta = 5 [lazy = true];
+  map<string, int32> counts = 6;
+  oneof body {
+    string text = 7;
+    Meta table = 8;
+  }
+  repeated sint32 deltas = 9;
+  State state = 10;
+  bytes data = 11;
+}
+
+message Meta {
+  string author = 1 [features.field_presence = LEGACY_REQUIRED];
+  Meta parent = 2 [lazy = true];
+  double score = 3;
+}
+
+enum State {
+  STATE_UNSPECIFIED = 0;
+  STATE_DONE = 1;
+}

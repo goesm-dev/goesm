@@ -428,40 +428,27 @@ func (fe *funcEmitter) pairExpr(e ast.Expr) string {
 
 func wrapPre2(g *pairGen, s string) string { return wrapPre(g.flush(s), s) }
 
-// pairNumber lowers T(x) for an x computed on halves and a T whose values
-// are JS numbers.
+// pairNumber lowers T(x) for an x computed on halves and a T of more than 32
+// bits whose values are JS numbers (see lowConversion for the others).
 func (fe *funcEmitter) pairNumber(x ast.Expr, to types.Type) (string, bool) {
 	if !fe.isPair(x) || !numberConversion(to) {
 		return "", false
 	}
 	g := &pairGen{fe: fe}
 	hi, lo := g.expr(x)
-	fromSigned := intKindSigned(fe.info.TypeOf(x))
-	b := under(to).(*types.Basic)
-	// number is the value of the halves as a JS number, read as signed or
-	// unsigned: one rounding of an exact sum, as Number(BigInt) rounds.
-	number := func(signed bool) string {
-		if hi == "0" {
-			return "(" + lo + " >>> 0)"
-		}
-		hi, lo := g.simple(hi), g.simple(lo)
-		if signed {
-			return "(" + hi + " * 4294967296 + (" + lo + " >>> 0))"
-		}
-		return "((" + hi + " >>> 0) * 4294967296 + (" + lo + " >>> 0))"
+	if hi == "0" {
+		return wrapPre2(g, "("+lo+" >>> 0)"), true
 	}
-	var s string
-	if b.Info()&types.IsFloat != 0 {
-		s = number(fromSigned)
-	} else {
-		ii, _ := intKind(to)
-		if ii.bits == 64 {
-			s = number(ii.signed)
-		} else {
-			s = wrap(lo, ii)
-		}
+	signed := intKindSigned(to)
+	if under(to).(*types.Basic).Info()&types.IsFloat != 0 {
+		signed = intKindSigned(fe.info.TypeOf(x))
 	}
-	return wrapPre2(g, s), true
+	// One rounding of an exact sum, as Number(BigInt) rounds.
+	hi, lo = g.simple(hi), g.simple(lo)
+	if !signed {
+		hi = "(" + hi + " >>> 0)"
+	}
+	return wrapPre2(g, "("+hi+" * 4294967296 + ("+lo+" >>> 0))"), true
 }
 
 // pairGen lowers expressions to their halves: JS expressions of int32
@@ -746,6 +733,9 @@ func (g *pairGen) convert(arg ast.Expr) (string, string) {
 		return g.expr(arg)
 	}
 	fi, _ := intKind(at)
+	if fi.bits == 32 && !fi.signed {
+		return "0", g.load(arg, g.fe.low(arg).int32())
+	}
 	t := g.fe.expr(arg)
 	switch {
 	case fi.bits < 32 && !fi.signed:
@@ -753,8 +743,6 @@ func (g *pairGen) convert(arg ast.Expr) (string, string) {
 	case fi.bits <= 32 && fi.signed:
 		t = g.once(t)
 		return "(" + t + " >> 31)", t
-	case fi.bits <= 32:
-		return "0", "(" + g.load(arg, t) + " | 0)"
 	}
 	// int, uint, uintptr: exact numbers below 2^53.
 	t = g.once(t)

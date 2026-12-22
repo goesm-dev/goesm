@@ -2,6 +2,7 @@ package test
 
 import (
 	"bufio"
+	"encoding/json"
 	"fmt"
 	"net"
 	"os"
@@ -163,6 +164,65 @@ func TestUseCaseLibraries(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestUseCaseProtoJSON checks that protojson encodes and decodes the usual
+// messages in the runtime (runtime/src/protojson.ts), without protobuf's own
+// code, which gives the same results many times slower.
+func TestUseCaseProtoJSON(t *testing.T) {
+	requireNode(t)
+	js := buildPkg(t, testdata("usecases"), "./libs/protojsonkinds")
+	// calls returns how often a run with env calls the original functions.
+	calls := func(env ...string) map[string]int {
+		dir := t.TempDir()
+		if r := runWith(t, "", append(env, "NODE_V8_COVERAGE="+dir), "node", js); r.code != 0 {
+			t.Fatalf("%+v", r)
+		}
+		files, _ := filepath.Glob(filepath.Join(dir, "*.json"))
+		if len(files) == 0 {
+			t.Fatal("node wrote no coverage")
+		}
+		n := map[string]int{}
+		for _, file := range files {
+			b, err := os.ReadFile(file)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var cov struct {
+				Result []struct {
+					Functions []struct {
+						FunctionName string
+						Ranges       []struct{ Count int }
+					}
+				}
+			}
+			if err := json.Unmarshal(b, &cov); err != nil {
+				t.Fatal(err)
+			}
+			for _, r := range cov.Result {
+				for _, f := range r.Functions {
+					if strings.Contains(f.FunctionName, "marshalOriginal") || strings.Contains(f.FunctionName, "MarshalOriginal") {
+						n[f.FunctionName] += f.Ranges[0].Count
+					}
+				}
+			}
+		}
+		return n
+	}
+	for name, n := range calls("PLAIN=1") {
+		if n != 0 {
+			t.Errorf("plain messages called %s %d times", name, n)
+		}
+	}
+	all := calls("COUNT=1")
+	if len(all) != 2 {
+		t.Errorf("original functions = %v; want those of Marshal and Unmarshal", all)
+	}
+	for name, n := range all {
+		if n == 0 {
+			t.Errorf("no message called %s", name)
+		}
 	}
 }
 
@@ -372,10 +432,11 @@ const worker :Workerd.Worker = (
 // package initializers kept TLS, X.509 and elliptic curves, and an io.Pipe
 // of that client code made fmt async; 1.87 MB when the code serving a fetch
 // could store a *http.Server in a context, whose type descriptor kept TLS
-// and X.509.
+// and X.509; 1.44 MB with the protobuf runtime for messages and kinds of
+// fields that the service does not have.
 func TestUseCaseWorker(t *testing.T) {
 	requireNode(t)
-	const max = 1_600_000
+	const max = 1_270_000
 	out := t.TempDir()
 	res, err := build.Build(build.Options{Dir: testdata("usecases"), Patterns: []string{"./worker"}, OutDir: out, Minify: true})
 	if err != nil {
@@ -437,11 +498,14 @@ console.log(out.join("\n"));
 // client's minified bundle: 2.10 MB when protobuf's calls of a message's
 // methods through reflection kept DefaultTransport's Proxy, which only
 // reflection could then call, with the tables of internationalized domain
-// names, and 1.72 MB with the methods of math/big and encoding/asn1 (see
-// TestBundleSize's httpget).
+// names, 1.72 MB with the methods of math/big and encoding/asn1 (see
+// TestBundleSize's httpget), 1.60 MB with package unicode's tables of
+// letters, marks, numbers, punctuation, symbols and cases, 1.56 MB with
+// GODEBUG's bisect matcher and os.File, and 1.51 MB with the protobuf
+// runtime for messages and kinds of fields that the service does not have.
 func TestUseCaseWebClient(t *testing.T) {
 	requireNode(t)
-	const max = 1_680_000
+	const max = 1_340_000
 	res, err := build.Build(build.Options{Dir: testdata("usecases"), Patterns: []string{"./webclient"}, OutDir: t.TempDir(), Minify: true})
 	if err != nil {
 		t.Fatal(err)

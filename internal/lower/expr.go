@@ -150,6 +150,16 @@ func (fe *funcEmitter) ident(e *ast.Ident) string {
 		if fe.isSplit(obj) {
 			return fe.splitRead(obj)
 		}
+		if fe.isInt32(obj) {
+			return "(" + fe.nameOf(obj) + " >>> 0)"
+		}
+		if names := fe.fieldLocals[obj]; names != nil { // see scalarRangeVars
+			args := make([]string, len(names))
+			for i, n := range names {
+				args[i] = n
+			}
+			return "new " + fe.pe.structClass(obj.Type()) + "(" + strings.Join(args, ", ") + ")"
+		}
 		return fe.ownedEscape(e, obj, fe.varRef(obj))
 	case *types.Func:
 		if inst, ok := fe.info.Instances[e]; ok {
@@ -199,6 +209,9 @@ func (fe *funcEmitter) isFresh(e ast.Expr) bool {
 	switch e := unparen(e).(type) {
 	case *ast.CompositeLit, *ast.TypeAssertExpr, *ast.FuncLit:
 		return true
+	case *ast.Ident:
+		v, _ := fe.info.Uses[e].(*types.Var)
+		return fe.pe.moved[e] && !fe.sharedRangeVars[v] || v != nil && fe.fieldLocals[v] != nil
 	case *ast.UnaryExpr:
 		return e.Op == token.ARROW
 	case *ast.CallExpr:
@@ -222,6 +235,15 @@ func (fe *funcEmitter) valueOf(e ast.Expr, target types.Type) string {
 		s = fe.pe.copyExpr(s, src, fe.tp)
 	}
 	return fe.convert(s, src, target)
+}
+
+// lookupKey lowers the key e of a map with keys of type key that is only
+// looked up, not entered: a struct or an array is not copied.
+func (fe *funcEmitter) lookupKey(e ast.Expr, key types.Type) string {
+	if src := fe.info.TypeOf(e); isAggregate(src) && !isIface(key) {
+		return fe.expr(e)
+	}
+	return fe.valueOf(e, key)
 }
 
 // convert applies implicit conversions (currently: boxing into interfaces).
@@ -585,9 +607,9 @@ func (fe *funcEmitter) index(e *ast.IndexExpr) string {
 		return fe.byteBoolLoad(e.X, m+set+sliceIndex(x, i)+closeIf(set))
 	case *types.Map:
 		if z, ok := fe.plainZero(u.Elem()); ok {
-			return fmt.Sprintf("%s$rt.mapGetV(%s, %s, %s)", m, fe.expr(e.X), fe.valueOf(e.Index, u.Key()), z)
+			return fmt.Sprintf("%s$rt.mapGetV(%s, %s, %s)", m, fe.expr(e.X), fe.lookupKey(e.Index, u.Key()), z)
 		}
-		return fmt.Sprintf("%s$rt.mapGet(%s, %s, %s)", m, fe.expr(e.X), fe.valueOf(e.Index, u.Key()), fe.zeroFn(u.Elem()))
+		return fmt.Sprintf("%s$rt.mapGet(%s, %s, %s)", m, fe.expr(e.X), fe.lookupKey(e.Index, u.Key()), fe.zeroFn(u.Elem()))
 	case *types.Array:
 		return fmt.Sprintf("%s%s[%s]", m, fe.expr(e.X), fe.arrayIndex(e))
 	case *types.Pointer: // *array: the array object, nil-checked
@@ -1350,6 +1372,9 @@ func (fe *funcEmitter) binary(e *ast.BinaryExpr) string {
 		if s, ok := fe.elemAddrEq(e.X, e.Y); ok {
 			return s
 		}
+		if s, ok := fe.lowEqual(e.X, e.Y); ok {
+			return s
+		}
 		return fe.eqExpr(fe.expr(e.X), xt, fe.expr(e.Y), yt)
 	case token.NEQ:
 		if s, ok := fe.bytesEq(e.X, e.Y); ok {
@@ -1358,9 +1383,18 @@ func (fe *funcEmitter) binary(e *ast.BinaryExpr) string {
 		if s, ok := fe.elemAddrEq(e.X, e.Y); ok {
 			return "!" + s
 		}
+		if s, ok := fe.lowEqual(e.X, e.Y); ok {
+			return "!" + s
+		}
 		return "!" + "(" + fe.eqExpr(fe.expr(e.X), xt, fe.expr(e.Y), yt) + ")"
 	case token.LSS, token.LEQ, token.GTR, token.GEQ:
 		return "(" + fe.cmpOperand(e.X) + " " + e.Op.String() + " " + fe.cmpOperand(e.Y) + ")"
+	}
+	if l, ok := fe.lowBinary(e); ok {
+		ii, _ := smallInt(fe.info.TypeOf(e))
+		return fe.mark(e) + l.exact(ii)
+	}
+	switch e.Op {
 	case token.SHL, token.SHR:
 		return fe.mark(e) + fe.shift(e.Op, fe.expr(e.X), fe.shiftCount(e.Y), fe.info.TypeOf(e))
 	}
@@ -1484,6 +1518,10 @@ func (fe *funcEmitter) cmpOperand(x ast.Expr) string {
 
 func (fe *funcEmitter) unary(e *ast.UnaryExpr) string {
 	t := fe.info.TypeOf(e)
+	if l, ok := fe.lowUnary(e); ok {
+		ii, _ := smallInt(t)
+		return l.exact(ii)
+	}
 	switch e.Op {
 	case token.AND:
 		return fe.addrOf(e.X)
@@ -1571,6 +1609,9 @@ func (fe *funcEmitter) call(e *ast.CallExpr) string {
 	}
 	if s, ok := fe.jsValueCall(e); ok {
 		return s
+	}
+	if l, ok := fe.lowRotate(e); ok {
+		return fe.mark(e) + l.exact(intInfo{bits: 32})
 	}
 	sig := under(fe.info.TypeOf(e.Fun)).(*types.Signature)
 	args := fe.args(e, sig)
@@ -2081,10 +2122,14 @@ func (fe *funcEmitter) args(e *ast.CallExpr, sig *types.Signature) string {
 func (fe *funcEmitter) conversion(e *ast.CallExpr, to types.Type) string {
 	arg := e.Args[0]
 	from := fe.info.TypeOf(arg)
-	if s, ok := fe.pairNumber(arg, to); ok {
+	if s, ok := fe.stringBytesRead(arg); ok { // string(b)
 		return s
 	}
-	if s, ok := fe.stringBytesRead(arg); ok { // string(b)
+	if l, ok := fe.lowConversion(e); ok {
+		ii, _ := smallInt(to)
+		return l.exact(ii)
+	}
+	if s, ok := fe.pairNumber(arg, to); ok {
 		return s
 	}
 	if isUnsafePointer(under(to)) {
@@ -2319,7 +2364,7 @@ func (fe *funcEmitter) builtin(e *ast.CallExpr, name string) string {
 		return fmt.Sprintf("%s$rt.sliceCopy(%s, %s%s)", m, arg(0), arg(1), et)
 	case "delete":
 		mt := under(fe.info.TypeOf(e.Args[0])).(*types.Map)
-		return fmt.Sprintf("%s$rt.mapDelete(%s, %s)", m, arg(0), fe.valueOf(e.Args[1], mt.Key()))
+		return fmt.Sprintf("%s$rt.mapDelete(%s, %s)", m, arg(0), fe.lookupKey(e.Args[1], mt.Key()))
 	case "make":
 		t := fe.info.TypeOf(e.Args[0])
 		switch u := under(t).(type) {
@@ -2462,7 +2507,10 @@ func (fe *funcEmitter) unsafeConversion(e *ast.CallExpr, to, from types.Type, s 
 		return s
 	}
 	if isUnsafePointer(tu) {
-		if _, ok := fu.(*types.Pointer); ok {
+		if p, ok := fu.(*types.Pointer); ok {
+			if !fe.pe.std && mayWrapPointers(p.Elem()) {
+				return "$rt.unwrapPtr(" + s + ")"
+			}
 			return s
 		}
 		if b, ok := fu.(*types.Basic); ok && b.Kind() == types.Uintptr {
@@ -2502,6 +2550,36 @@ func (fe *funcEmitter) unsafeConversion(e *ast.CallExpr, to, from types.Type, s 
 	// The pointer may point into the middle of an aggregate (unsafe pointer
 	// arithmetic) or be a struct read as its first field.
 	return fmt.Sprintf("$rt.ptrAt(%s, %s)", s, fe.desc(tp.Elem()))
+}
+
+// mayWrapPointers reports whether t is, or as a type argument may be, a slice
+// of structs that hold only a pointer. A pointer to one may have been made
+// of a pointer to a slice of pointers (WrappedSlicePtr in the runtime).
+func mayWrapPointers(t types.Type) bool {
+	if _, ok := types.Unalias(t).(*types.TypeParam); ok {
+		return true
+	}
+	sl, ok := under(t).(*types.Slice)
+	if !ok {
+		return false
+	}
+	if _, ok := types.Unalias(sl.Elem()).(*types.TypeParam); ok {
+		return true
+	}
+	st, ok := under(sl.Elem()).(*types.Struct)
+	if !ok {
+		return false
+	}
+	n := 0
+	for i := range st.NumFields() {
+		if f := st.Field(i).Type(); !zeroSized(f) {
+			if _, ok := types.Unalias(f).(*types.TypeParam); !ok && !pointerShaped(f) {
+				return false
+			}
+			n++
+		}
+	}
+	return n == 1
 }
 
 // startsWith reports whether a value of type t begins with a variable of type

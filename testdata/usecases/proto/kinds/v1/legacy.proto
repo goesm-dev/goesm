@@ -1,0 +1,37 @@
+// The proto2 messages of libs/protojsonkinds.
+syntax = "proto2";
+package kinds.v1;
+option go_package = "usecases/gen/kinds/v1;kindsv1";
+
+enum Closed {
+  CLOSED_A = 1;
+  CLOSED_B = 2;
+}
+
+message Extendable {
+  optional string text = 1 [default = "fallback"];
+  optional Closed closed = 2 [default = CLOSED_B];
+  optional bytes raw = 3 [default = "xyz"];
+  repeated Closed more = 4;
+  optional double d = 5 [default = -1.5];
+  extensions 100 to 200;
+}
+
+extend Extendable {
+  optional string ext_text = 100;
+  repeated int32 ext_numbers = 101;
+}
+
+message Needy {
+  required string id = 1;
+  optional int32 n = 2;
+}
+
+message WithGroup {
+  optional group Inner = 1 {
+    optional string name = 1;
+  }
+  repeated group Many_Items = 2 {
+    optional int32 n = 1;
+  }
+}

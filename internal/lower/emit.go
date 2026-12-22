@@ -180,12 +180,18 @@ type pkgEmitter struct {
 	// scalar: the range value variables of the function being emitted
 	// that are read field by field (see scalarRangeVars).
 	scalar map[*types.Var][]int
+	// moved: the last uses of struct and array variables of the function
+	// being emitted, which take the variable's object (see moves.go).
+	moved map[*ast.Ident]bool
 	// split holds the int64 and uint64 locals of the function being
 	// lowered that live in two int32 halves (split64.go).
 	split map[*types.Var]bool
 	// pairs holds the operators and calls of the function being lowered
 	// that are computed on halves.
 	pairs map[ast.Expr]bool
+	// int32s are the uint32 variables of the declaration being lowered held
+	// as int32 values (see int32Vars).
+	int32s map[*types.Var]bool
 	// strBytes holds the []byte locals kept as strings, and strMarshal the
 	// json.Marshal calls defining them (see json.go).
 	strBytes   map[*types.Var]bool
@@ -268,14 +274,17 @@ func newPkgEmitter(p *Program, pkg *packages.Package, entry bool) *pkgEmitter {
 // in this program and is lowered as a stub, so that bundlers leave out
 // everything only it uses: regexp/syntax's unicodeTable when no pattern has
 // a Unicode class, which keeps package unicode's category and script
-// tables (reach.go), and regexp's parser and engines when every pattern is
+// tables (reach.go), regexp's parser and engines when every pattern is
 // matched with a RegExp (regexpjs.go), in which case compile cannot fail
-// and MustCompile does not quote a pattern.
+// and MustCompile does not quote a pattern, and what no message of the
+// program uses of the protobuf runtime (protouse.go).
 func (pe *pkgEmitter) leftOut(fd *ast.FuncDecl) bool {
 	if fn, ok := pe.info.Defs[fd.Name].(*types.Func); ok && pe.prog.FieldLeftOut(fn) {
 		return true
 	}
 	switch pe.pkg.PkgPath {
+	case protoImplPath, protoLazyPath, protobufPath + "/proto":
+		return pe.prog.protoLeftOut()[pe.info.Defs[fd.Name].(*types.Func).FullName()]
 	case "encoding/json":
 		return fd.Recv == nil && pe.prog.jsonLeftOut()["encoding/json."+fd.Name.Name]
 	case "regexp/syntax":
@@ -297,6 +306,11 @@ func (pe *pkgEmitter) leftOut(fd *ast.FuncDecl) bool {
 func (pe *pkgEmitter) emitStdFuncDecl(file *ast.File, fd *ast.FuncDecl) {
 	if pe.leftOut(fd) {
 		fn := pe.info.Defs[fd.Name].(*types.Func)
+		if fn.FullName() == protoOpaqueHook {
+			// A constant: every message asks.
+			pe.funcs.ln("%sfunction %s(): boolean { return false; }", pe.tab.mark(fd.Pos()), pe.funcDeclName(fd, fn))
+			return
+		}
 		pe.funcs.ln("%sfunction %s(...a: any[]): any { $rt.plainPanic(%s); }", pe.tab.mark(fd.Pos()), pe.funcDeclName(fd, fn), jsString("goesm: "+fn.FullName()+" was left out as never called"))
 		return
 	}
