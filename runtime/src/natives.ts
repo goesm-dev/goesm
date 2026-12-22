@@ -329,8 +329,35 @@ export function native$internal$strconv$formatDecimal(u: bigint, neg: boolean): 
   return neg ? "-" + s : s;
 }
 
+// The general categories of runes, from the engine's Unicode tables instead of
+// Go's. A page of 256 runes is classified when one of its runes is first asked
+// for, with one scan per category, and kept: a byte per rune with the flags of
+// the constants in the unicode patch (graphic.go).
+const runeCategories = [/\p{Lu}+/gu, /\p{Ll}+/gu, /[\p{Lt}\p{Lm}\p{Lo}]+/gu, /\p{M}+/gu, /\p{N}+/gu, /\p{P}+/gu, /\p{S}+/gu, /\p{Zs}+/gu];
+function pageRunes(page: number): string {
+  let runes = "";
+  for (let i = 0; i < 256; i++) runes += String.fromCodePoint((page << 8) | i);
+  return runes;
+}
+let runePages: (Uint8Array | undefined)[] | null = null;
+function runePage(page: number): Uint8Array {
+  const flags = new Uint8Array(256), runes = pageRunes(page);
+  const width = page > 0xff ? 2 : 1; // code units per rune
+  runeCategories.forEach((category, k) => {
+    for (const m of runes.matchAll(category)) flags.fill(1 << k, m.index / width, (m.index + m[0].length) / width);
+  });
+  return flags;
+}
+export function native$unicode$runeClass(r: number): number {
+  if (r < 0 || r > 0x10ffff) return 0;
+  const page = (runePages ??= new Array(0x1100))[r >> 8] ??= runePage(r >> 8);
+  return page[r & 0xff];
+}
+
 // strconv.IsPrint beyond Latin-1, and the graphic runes it leaves out
-// (patch strconv/quote.go): the engine's Unicode tables instead of Go's.
+// (patch strconv/quote.go). Quoting is in nearly every bundle, for an error's
+// message, and seldom of a rune beyond Latin-1: a pattern each is smaller than
+// runeClass.
 const printRune = /^[\p{L}\p{M}\p{N}\p{P}\p{S}]$/u;
 const spaceRune = /^\p{Zs}$/u;
 export function native$strconv$isPrint(r: number): boolean {
@@ -403,19 +430,33 @@ export function native$strings$lowerASCII(s: string): string {
 // mapping is the rune itself, except for U+0130 (to i) and the Greek letters
 // with ypogegrammeni (to the ones with prosgegrammeni).
 export function native$unicode$lowerRune(r: number): number {
-  if (r < 0 || r > 0x10ffff) return r;
+  if (!hasCase(r)) return r;
   const l = String.fromCodePoint(r).toLowerCase();
   const c = l.codePointAt(0)!;
   if (l.length === (c > 0xffff ? 2 : 1)) return c;
   return r === 0x130 ? 0x69 : r;
 }
 export function native$unicode$upperRune(r: number): number {
-  if (r < 0 || r > 0x10ffff) return r;
+  if (!hasCase(r)) return r;
   const u = String.fromCodePoint(r).toUpperCase();
   const c = u.codePointAt(0)!;
   if (u.length === (c > 0xffff ? 2 : 1)) return c;
   if (r >= 0x1f80 && r <= 0x1faf && (r & 15) < 8) return r + 8;
   return r === 0x1fb3 || r === 0x1fc3 || r === 0x1ff3 ? r + 9 : r;
+}
+// hasCase reports whether the engine maps the case of a rune in the page of
+// 256 runes that has r. Few pages do, and a loop over the runes of a script or
+// a character class asks for thousands of runes that have none.
+let casePages: Uint8Array | null = null; // per page: 0 not known, 1 without case, 2 with
+function hasCase(r: number): boolean {
+  if (r < 0 || r > 0x10ffff) return false;
+  const page = r >> 8;
+  let c = (casePages ??= new Uint8Array(0x1100))[page];
+  if (c === 0) {
+    const runes = pageRunes(page);
+    casePages[page] = c = runes.toLowerCase() === runes && runes.toUpperCase() === runes ? 1 : 2;
+  }
+  return c === 2;
 }
 
 // slices.Sort of integers and strings (see the slices patch). A Go string's
