@@ -1,0 +1,160 @@
+Two pages use package app/lib. What both use of it is app/lib.ts, and what
+one uses is a part of its own, as is Unused with Other, which none uses.
+entries: app/one app/two
+
+-- in/app/lib.ts --
+// goesm header
+import * as $rt from "../@goesm/runtime/index.ts";
+import "../fmt.ts";
+import * as fmt from "../fmt.ts";
+class Item {
+  declare Name: string;
+  constructor($Name: string) { this.Name = $Name; }
+}
+const Item$type: $rt.Type = /* @__PURE__ */ $rt.defined("app/lib", "Item", () => {
+  $rt.setUnderlying(Item$type, $rt.structOf([["Name", $rt.tString]], Item), Item);
+});
+class Other {
+}
+const Other$type: $rt.Type = /* @__PURE__ */ $rt.defined("app/lib", "Other", () => {
+  $rt.setUnderlying(Other$type, $rt.structOf([]), Other);
+});
+$rt.flushTypes(); // the defined types' underlying types and methods
+const $t1 = /* @__PURE__ */ (() => $rt.ptrTo(Item$type))();
+let hits: number = 0;
+function Hit(): number {
+  hits++;
+  return hits;
+}
+function label(it: Item): string {
+  return "item " + it.Name;
+}
+function Print(it: Item): void {
+  fmt.Println(label(it));
+}
+function Label(it: Item): string {
+  return label(it);
+}
+function Box(it: Item): $rt.Iface {
+  return $rt.ptrIface($t1, it);
+}
+function Unused(): $rt.Iface {
+  return $rt.iface(Other$type, new Other());
+}
+export { Item, Item$type, Other, Other$type, Hit, Print, Label, Box, Unused };
+-- in/fmt.ts --
+// goesm header
+import * as $rt from "./@goesm/runtime/index.ts";
+function Println(s: string): void {
+  $rt.print(s);
+}
+function Sprint(s: string): string {
+  return s;
+}
+export { Println, Sprint };
+-- in/app/one.ts --
+// goesm header
+import * as $rt from "../@goesm/runtime/index.ts";
+import "./lib.ts";
+import * as lib from "./lib.ts";
+function Show(): void {
+  lib.Print(new lib.Item("one")); lib.Hit();
+}
+export { Show };
+-- in/app/two.ts --
+// goesm header
+import * as $rt from "../@goesm/runtime/index.ts";
+import "./lib.ts";
+import * as lib from "./lib.ts";
+function Text(): string {
+  return lib.Label(new lib.Item("two")) + lib.Hit();
+}
+function Any(): $rt.Iface {
+  return lib.Box(new lib.Item("any"));
+}
+export { Text, Any };
+-- out/app/lib.ts --
+// goesm header
+class Item {
+  declare Name: string;
+  constructor($Name: string) { this.Name = $Name; }
+}
+let hits: number = 0;
+function Hit(): number {
+  hits++;
+  return hits;
+}
+function label(it: Item): string {
+  return "item " + it.Name;
+}
+export { Item, Hit, Item as $_Item, label as $_label };
+-- out/app/lib$1.ts --
+// goesm header
+import * as $rt from "../@goesm/runtime/index.ts";
+import { $_Item as Item, $_label as label } from "./lib.ts";
+const Item$type: $rt.Type = /* @__PURE__ */ $rt.defined("app/lib", "Item", () => {
+  $rt.setUnderlying(Item$type, $rt.structOf([["Name", $rt.tString]], Item), Item);
+});
+$rt.flushTypes(); // the defined types' underlying types and methods
+const $t1 = /* @__PURE__ */ (() => $rt.ptrTo(Item$type))();
+function Label(it: Item): string {
+  return label(it);
+}
+function Box(it: Item): $rt.Iface {
+  return $rt.ptrIface($t1, it);
+}
+export { Item$type, Label, Box };
+-- out/app/lib$2.ts --
+// goesm header
+import * as fmt from "../fmt.ts";
+import { $_Item as Item, $_label as label } from "./lib.ts";
+function Print(it: Item): void {
+  fmt.Println(label(it));
+}
+export { Print };
+-- out/app/lib$3.ts --
+// goesm header
+import * as $rt from "../@goesm/runtime/index.ts";
+class Other {
+}
+const Other$type: $rt.Type = /* @__PURE__ */ $rt.defined("app/lib", "Other", () => {
+  $rt.setUnderlying(Other$type, $rt.structOf([]), Other);
+});
+$rt.flushTypes(); // the defined types' underlying types and methods
+function Unused(): $rt.Iface {
+  return $rt.iface(Other$type, new Other());
+}
+export { Other, Other$type, Unused };
+-- out/fmt.ts --
+// goesm header
+import * as $rt from "./@goesm/runtime/index.ts";
+function Println(s: string): void {
+  $rt.print(s);
+}
+export { Println };
+-- out/fmt$1.ts --
+// goesm header
+function Sprint(s: string): string {
+  return s;
+}
+export { Sprint };
+-- out/app/one.ts --
+// goesm header
+import * as lib from "./lib.ts";
+import * as lib$2 from "./lib$2.ts";
+function Show(): void {
+  lib$2.Print(new lib.Item("one")); lib.Hit();
+}
+export { Show };
+-- out/app/two.ts --
+// goesm header
+import * as $rt from "../@goesm/runtime/index.ts";
+import * as lib from "./lib.ts";
+import * as lib$1 from "./lib$1.ts";
+function Text(): string {
+  return lib$1.Label(new lib.Item("two")) + lib.Hit();
+}
+function Any(): $rt.Iface {
+  return lib$1.Box(new lib.Item("any"));
+}
+export { Text, Any };

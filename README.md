@@ -116,6 +116,8 @@ console.log(Result()); // 3
 
 Several packages, `goesm emit-ts ./cart ./checkout`, build as one program whose modules share state ([docs/js-exports.md](docs/js-exports.md)).
 
+When they are the pages of an app, add `-parts <dir>` and import them from that directory. A bundler puts a module in one chunk, so each page would load all that the other pages use of a package they share, `time` as well as your own. In the tree of `-parts` such a package has several modules, `time.ts`, `time$1.ts` and so on, each with what the same pages use, and a page loads only what it needs.
+
 To type-check code that imports the tree with `tsc`, enable `allowImportingTsExtensions`. [docs/example-output.md](docs/example-output.md) shows the generated TypeScript and JavaScript.
 
 ### `goesm build`: a bundled ES module

@@ -1,7 +1,7 @@
 // Command goesm builds Go packages into ES modules.
 //
 //	goesm build [-o dist] [-split] [-minify] [-keep-ts dir] [-overlay file] [-toolexec cmd] [-v] ./main
-//	goesm emit-ts [-o dir] [-dts] [-blocking] [-overlay file] [-toolexec cmd] [-v] ./main
+//	goesm emit-ts [-o dir] [-parts dir] [-dts] [-blocking] [-overlay file] [-toolexec cmd] [-v] ./main
 //	goesm version
 //
 // Arguments are ordinary Go package patterns resolved by the go command.
@@ -18,13 +18,14 @@ import (
 
 	"github.com/goesm-dev/goesm/internal/build"
 	"github.com/goesm-dev/goesm/internal/lower"
+	"github.com/goesm-dev/goesm/internal/parts"
 	"github.com/goesm-dev/goesm/internal/toolexec"
 )
 
 func usage() {
 	fmt.Fprintln(os.Stderr, `usage:
   goesm build [-o dist] [-split] [-minify] [-keep-ts dir] [-overlay file] [-toolexec cmd] [-v] <package>...
-  goesm emit-ts [-o dir] [-dts] [-blocking] [-overlay file] [-toolexec cmd] [-v] <package>...
+  goesm emit-ts [-o dir] [-parts dir] [-dts] [-blocking] [-overlay file] [-toolexec cmd] [-v] <package>...
   goesm version`)
 	os.Exit(2)
 }
@@ -67,6 +68,7 @@ func main() {
 	case "emit-ts":
 		fs := flag.NewFlagSet("emit-ts", flag.ExitOnError)
 		out := fs.String("o", "goesm-ts", "output directory for TypeScript")
+		divided := fs.String("parts", "", "also write the modules to this directory, divided between the packages named that use them, for the chunks of a bundler")
 		ov := fs.String("overlay", "", "read file replacements from this JSON file (go build -overlay format)")
 		tx := fs.String("toolexec", "", toolexecUsage)
 		verbose := fs.Bool("v", false, "list standard library functions that are not supported yet")
@@ -85,12 +87,26 @@ func main() {
 			fail(err)
 		}
 		warn(l.Warnings, *verbose)
-		if err := build.WriteTS(*out, l.Mods); err != nil {
-			fail(err)
+		type tree struct {
+			dir  string
+			mods []*lower.Module
 		}
-		if *dts {
-			if err := build.WriteDTS(*out, l.Mods); err != nil {
+		trees := []tree{{*out, l.Mods}}
+		if *divided != "" {
+			mods, err := parts.Split(l.Mods, l.Entries)
+			if err != nil {
+				fail(fmt.Errorf("internal error: dividing the modules: %v (this is a goesm bug, not an error in your Go code)", err))
+			}
+			trees = append(trees, tree{*divided, mods})
+		}
+		for _, t := range trees {
+			if err := build.WriteTS(t.dir, t.mods); err != nil {
 				fail(err)
+			}
+			if *dts {
+				if err := build.WriteDTS(t.dir, t.mods); err != nil {
+					fail(err)
+				}
 			}
 		}
 		if *blocking {
@@ -98,8 +114,10 @@ func main() {
 				fail(err)
 			}
 		}
-		for _, m := range l.Mods {
-			fmt.Println(filepath.Join(*out, filepath.FromSlash(lower.ModuleFile(m.Path))))
+		for _, t := range trees {
+			for _, m := range t.mods {
+				fmt.Println(filepath.Join(t.dir, filepath.FromSlash(lower.ModuleFile(m.Path))))
+			}
 		}
 	case "version", "-version", "--version":
 		fmt.Println("goesm", goesmVersion())

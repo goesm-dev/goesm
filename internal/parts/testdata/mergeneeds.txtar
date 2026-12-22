@@ -1,0 +1,201 @@
+Show, which only pages one and two use, moves to the part of app/lib for all
+pages, and what it needs of app/low with it: name, and Level, which page three
+uses too, with level and SetLevel, which assigns level and has to stay in one
+part with it. Mark, which only pages one and two use too, costs less in the
+part of app/text for the first three pages than in the one for all; Large is
+too large for that one.
+entries: app/one app/two app/three app/four
+cost: 250
+
+-- in/app/lib.ts --
+// goesm header
+import * as $rt from "../@goesm/runtime/index.ts";
+import "./low.ts";
+import * as low from "./low.ts";
+function Show(): string {
+  return low.name() + low.Level();
+}
+function All(): string {
+  return "all";
+}
+export { Show, All };
+-- in/app/low.ts --
+// goesm header
+import * as $rt from "../@goesm/runtime/index.ts";
+let level: number = 0;
+function SetLevel(n: number): void {
+  level = n;
+}
+function Level(): number {
+  return level;
+}
+function name(): string {
+  return "level ";
+}
+function Low(): string {
+  return "low";
+}
+export { SetLevel, Level, name, Low };
+-- in/app/text.ts --
+// goesm header
+import * as $rt from "../@goesm/runtime/index.ts";
+function Dot(): string {
+  return ".";
+}
+function Mark(): string {
+  return "*";
+}
+function Large(s: string): string {
+  const a: string = "a long text that the fourth page should not have to load only to save the others a chunk, " + s;
+  const b: string = "a long text that the fourth page should not have to load only to save the others a chunk, " + a;
+  const c: string = "a long text that the fourth page should not have to load only to save the others a chunk, " + b;
+  const d: string = "a long text that the fourth page should not have to load only to save the others a chunk, " + c;
+  const e: string = "a long text that the fourth page should not have to load only to save the others a chunk, " + d;
+  const f: string = "a long text that the fourth page should not have to load only to save the others a chunk, " + e;
+  const g: string = "a long text that the fourth page should not have to load only to save the others a chunk, " + f;
+  return g;
+}
+export { Dot, Mark, Large };
+-- in/app/one.ts --
+// goesm header
+import * as $rt from "../@goesm/runtime/index.ts";
+import "./lib.ts";
+import "./low.ts";
+import "./text.ts";
+import * as lib from "./lib.ts";
+import * as low from "./low.ts";
+import * as text from "./text.ts";
+function One(): void {
+  $rt.print(lib.All() + lib.Show() + low.Low() + text.Dot() + text.Mark() + text.Large("one"));
+}
+export { One };
+-- in/app/two.ts --
+// goesm header
+import * as $rt from "../@goesm/runtime/index.ts";
+import "./lib.ts";
+import "./low.ts";
+import "./text.ts";
+import * as lib from "./lib.ts";
+import * as low from "./low.ts";
+import * as text from "./text.ts";
+function Two(): void {
+  $rt.print(lib.All() + lib.Show() + low.Low() + text.Dot() + text.Mark() + text.Large("two"));
+}
+export { Two };
+-- in/app/three.ts --
+// goesm header
+import * as $rt from "../@goesm/runtime/index.ts";
+import "./lib.ts";
+import "./low.ts";
+import "./text.ts";
+import * as lib from "./lib.ts";
+import * as low from "./low.ts";
+import * as text from "./text.ts";
+function Three(): void {
+  $rt.print(lib.All() + low.Level() + low.Low() + text.Dot() + text.Large("three"));
+}
+export { Three };
+-- in/app/four.ts --
+// goesm header
+import * as $rt from "../@goesm/runtime/index.ts";
+import "./lib.ts";
+import "./low.ts";
+import "./text.ts";
+import * as lib from "./lib.ts";
+import * as low from "./low.ts";
+import * as text from "./text.ts";
+function Four(): void {
+  $rt.print(lib.All() + low.Low() + text.Dot());
+}
+export { Four };
+-- out/app/lib.ts --
+// goesm header
+import * as low from "./low.ts";
+function Show(): string {
+  return low.name() + low.Level();
+}
+function All(): string {
+  return "all";
+}
+export { Show, All };
+-- out/app/low.ts --
+// goesm header
+let level: number = 0;
+function SetLevel(n: number): void {
+  level = n;
+}
+function Level(): number {
+  return level;
+}
+function name(): string {
+  return "level ";
+}
+function Low(): string {
+  return "low";
+}
+export { SetLevel, Level, name, Low };
+-- out/app/text.ts --
+// goesm header
+function Dot(): string {
+  return ".";
+}
+export { Dot };
+-- out/app/text$1.ts --
+// goesm header
+function Mark(): string {
+  return "*";
+}
+function Large(s: string): string {
+  const a: string = "a long text that the fourth page should not have to load only to save the others a chunk, " + s;
+  const b: string = "a long text that the fourth page should not have to load only to save the others a chunk, " + a;
+  const c: string = "a long text that the fourth page should not have to load only to save the others a chunk, " + b;
+  const d: string = "a long text that the fourth page should not have to load only to save the others a chunk, " + c;
+  const e: string = "a long text that the fourth page should not have to load only to save the others a chunk, " + d;
+  const f: string = "a long text that the fourth page should not have to load only to save the others a chunk, " + e;
+  const g: string = "a long text that the fourth page should not have to load only to save the others a chunk, " + f;
+  return g;
+}
+export { Mark, Large };
+-- out/app/one.ts --
+// goesm header
+import * as $rt from "../@goesm/runtime/index.ts";
+import * as lib from "./lib.ts";
+import * as low from "./low.ts";
+import * as text from "./text.ts";
+import * as text$1 from "./text$1.ts";
+function One(): void {
+  $rt.print(lib.All() + lib.Show() + low.Low() + text.Dot() + text$1.Mark() + text$1.Large("one"));
+}
+export { One };
+-- out/app/two.ts --
+// goesm header
+import * as $rt from "../@goesm/runtime/index.ts";
+import * as lib from "./lib.ts";
+import * as low from "./low.ts";
+import * as text from "./text.ts";
+import * as text$1 from "./text$1.ts";
+function Two(): void {
+  $rt.print(lib.All() + lib.Show() + low.Low() + text.Dot() + text$1.Mark() + text$1.Large("two"));
+}
+export { Two };
+-- out/app/three.ts --
+// goesm header
+import * as $rt from "../@goesm/runtime/index.ts";
+import * as lib from "./lib.ts";
+import * as low from "./low.ts";
+import * as text from "./text.ts";
+import * as text$1 from "./text$1.ts";
+function Three(): void {
+  $rt.print(lib.All() + low.Level() + low.Low() + text.Dot() + text$1.Large("three"));
+}
+export { Three };
+-- out/app/four.ts --
+// goesm header
+import * as $rt from "../@goesm/runtime/index.ts";
+import * as lib from "./lib.ts";
+import * as low from "./low.ts";
+import * as text from "./text.ts";
+function Four(): void {
+  $rt.print(lib.All() + low.Low() + text.Dot());
+}
+export { Four };

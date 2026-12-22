@@ -43,9 +43,9 @@ const NoCheck = "// @ts-nocheck\n/* eslint-disable */\n"
 // ModuleFile is the path of the module of a Go package below the root.
 func ModuleFile(importPath string) string { return importPath + ".ts" }
 
-// relSpecifier is the specifier for importing file `to` from the module of
+// RelSpecifier is the specifier for importing file `to` from the module of
 // Go package `from` (both relative to the output root).
-func relSpecifier(from, to string) string {
+func RelSpecifier(from, to string) string {
 	dir := strings.Split(path.Dir(ModuleFile(from)), "/")
 	if dir[0] == "." {
 		dir = nil
@@ -76,8 +76,11 @@ type Module struct {
 	// file (goesm emit-ts -dts); "" for other packages.
 	DTS string
 	// Files are the JS and TS files the module imports for //goesm:import
-	// directives, by absolute path (see JSImportSpecifier).
+	// directives, by absolute path (see RelocateJSImports).
 	Files []string
+	// After is the package the module imports only to be initialized after
+	// it (InitAfter), or "".
+	After string
 }
 
 // Options control lowering.
@@ -607,16 +610,16 @@ func (pe *pkgEmitter) emit() *Module {
 	out.ln("// bundler (or TypeScript-aware runtime) can consume this module.")
 	out.ln("// @ts-nocheck")
 	out.ln("/* eslint-disable */")
-	out.ln("import * as $rt from %s;", jsString(relSpecifier(pkg.PkgPath, RuntimeFile)))
+	out.ln("import * as $rt from %s;", jsString(RelSpecifier(pkg.PkgPath, RuntimeFile)))
 	if pe.usesNatives {
-		out.ln("import * as $natives from %s;", jsString(relSpecifier(pkg.PkgPath, NativesFile)))
+		out.ln("import * as $natives from %s;", jsString(RelSpecifier(pkg.PkgPath, NativesFile)))
 	}
 	if len(pe.jsModuleOrder) > 0 || pe.usesJSABI {
-		out.ln("import * as $jsabi from %s;", jsString(relSpecifier(pkg.PkgPath, JSABIFile)))
+		out.ln("import * as $jsabi from %s;", jsString(RelSpecifier(pkg.PkgPath, JSABIFile)))
 	}
 	if pe.runsMain {
 		// Before the dependencies: their initialization may panic.
-		out.ln("import %s;", jsString(relSpecifier(pkg.PkgPath, ProgramFile)))
+		out.ln("import %s;", jsString(RelSpecifier(pkg.PkgPath, ProgramFile)))
 	}
 	// Evaluate every dependency, not only referenced ones: a blank import, or
 	// one used only through folded constants, must still run its variable
@@ -630,15 +633,18 @@ func (pe *pkgEmitter) emit() *Module {
 	}
 	// Initialized after the package before it whose initialization may
 	// block (initorder.go).
-	if a := pe.prog.InitAfter(pkg); a != "" && !slices.Contains(deps, a) {
-		deps = append(deps, a)
+	after := pe.prog.InitAfter(pkg)
+	if after != "" && !slices.Contains(deps, after) {
+		deps = append(deps, after)
+	} else {
+		after = ""
 	}
 	sort.Strings(deps)
 	for _, path := range deps {
-		out.ln("import %s;", jsString(relSpecifier(pkg.PkgPath, ModuleFile(path))))
+		out.ln("import %s;", jsString(RelSpecifier(pkg.PkgPath, ModuleFile(path))))
 	}
 	for _, ip := range pe.importOrder {
-		out.ln("import * as %s from %s;", pe.imports[ip], jsString(relSpecifier(pkg.PkgPath, ModuleFile(ip.Path()))))
+		out.ln("import * as %s from %s;", pe.imports[ip], jsString(RelSpecifier(pkg.PkgPath, ModuleFile(ip.Path()))))
 	}
 	for _, l := range pe.jsImportDecls() {
 		out.ln("%s", l)
@@ -686,6 +692,7 @@ func (pe *pkgEmitter) emit() *Module {
 		Native: true,
 		Files:  pe.jsFiles,
 		DTS:    pe.moduleDTS(),
+		After:  after,
 	}
 }
 

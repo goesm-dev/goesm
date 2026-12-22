@@ -127,6 +127,12 @@ func golden(t *testing.T, pkg string, bun bool) {
 		// Bun runs the per-package TypeScript as emitted.
 		runs = append(runs, struct{ name, runtime, module string }{"goesm TS (Bun)", "bun", tsEntry(t, bundle, pkgPath)})
 	}
+	// The same with the modules divided between several entries.
+	module, bundle := buildParts(t, dir, "./"+pkg)
+	runs = append(runs, struct{ name, runtime, module string }{"goesm ESM in parts", "node", bundle})
+	if bun {
+		runs = append(runs, struct{ name, runtime, module string }{"goesm TS in parts (Bun)", "bun", module})
+	}
 	for _, r := range runs {
 		esm := esmResults(t, r.runtime, r.module)
 		for _, f := range funcs {

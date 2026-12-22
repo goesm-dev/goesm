@@ -1,0 +1,94 @@
+The module of a //goesm:import directive is evaluated when the package is
+initialized, by both pages, and each page imports the names it uses. What
+initializes a variable is read then too, as the module may assign it again.
+entries: app/one app/two
+
+-- in/app/lib.ts --
+// goesm header
+import * as $rt from "../@goesm/runtime/index.ts";
+import * as $jsabi from "../@goesm/runtime/jsabi.ts";
+import $js1, { format as $js2 } from "/src/app/format.ts";
+import * as $js3 from "chart.js";
+let $jsLazy4$m: Promise<any> | undefined;
+const $jsLazy4 = (): Promise<any> => ($jsLazy4$m ??= import("/src/app/pdf.ts"));
+let version: string = /* @__PURE__ */ (() => $jsabi.jsString($js1))();
+function Format(n: number): string {
+  return $jsabi.jsString((0, $js2)(n));
+}
+function Chart(): any {
+  return $js3.Chart;
+}
+async function PDF(): Promise<any> {
+  return (await $jsLazy4()).render();
+}
+function Version(): string {
+  return version;
+}
+export { Format, Chart, PDF, Version };
+-- in/app/one.ts --
+// goesm header
+import * as $rt from "../@goesm/runtime/index.ts";
+import "./lib.ts";
+import * as lib from "./lib.ts";
+function One(): string {
+  return lib.Format(1) + lib.Version();
+}
+export { One };
+-- in/app/two.ts --
+// goesm header
+import * as $rt from "../@goesm/runtime/index.ts";
+import "./lib.ts";
+import * as lib from "./lib.ts";
+async function Two(): Promise<any> {
+  lib.Chart();
+  return await lib.PDF();
+}
+export { Two };
+-- out/app/lib.ts --
+// goesm header
+import * as $jsabi from "../@goesm/runtime/jsabi.ts";
+import $js1, { format as $js2 } from "/src/app/format.ts";
+import "chart.js";
+let version: string = /* @__PURE__ */ (() => $jsabi.jsString($js1))();
+export { version as $_version };
+-- out/app/lib$1.ts --
+// goesm header
+import * as $js3 from "chart.js";
+let $jsLazy4$m: Promise<any> | undefined;
+const $jsLazy4 = (): Promise<any> => ($jsLazy4$m ??= import("/src/app/pdf.ts"));
+function Chart(): any {
+  return $js3.Chart;
+}
+async function PDF(): Promise<any> {
+  return (await $jsLazy4()).render();
+}
+export { Chart, PDF };
+-- out/app/lib$2.ts --
+// goesm header
+import * as $jsabi from "../@goesm/runtime/jsabi.ts";
+import $js1, { format as $js2 } from "/src/app/format.ts";
+import { $_version as version } from "./lib.ts";
+function Format(n: number): string {
+  return $jsabi.jsString((0, $js2)(n));
+}
+function Version(): string {
+  return version;
+}
+export { Format, Version };
+-- out/app/one.ts --
+// goesm header
+import "./lib.ts";
+import * as lib$2 from "./lib$2.ts";
+function One(): string {
+  return lib$2.Format(1) + lib$2.Version();
+}
+export { One };
+-- out/app/two.ts --
+// goesm header
+import "./lib.ts";
+import * as lib$1 from "./lib$1.ts";
+async function Two(): Promise<any> {
+  lib$1.Chart();
+  return await lib$1.PDF();
+}
+export { Two };
