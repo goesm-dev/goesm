@@ -10,9 +10,8 @@ type state struct{}
 // newState returns a state for d.
 func newState(d *digest) *state
 
-// once stores the hash of data the host computes in out, and reports whether
-// the host has MD5.
-func once(data []byte, out *[Size]byte) bool
+// once stores the hash of data in out.
+func once(data []byte, out *[Size]byte)
 
 // write adds p to the hash, sum stores the hash of what it was given, and
 // save and load are for MarshalBinary and UnmarshalBinary.
@@ -91,11 +90,9 @@ func (d *digest) checkSum() (hash [Size]byte) {
 
 // Sum returns the MD5 checksum of the data.
 func Sum(data []byte) (hash [Size]byte) {
-	if !fips140only.Enforced() && once(data, &hash) {
-		return
+	if fips140only.Enforced() {
+		panic("crypto/md5: use of MD5 is not allowed in FIPS 140-only mode")
 	}
-	var d digest
-	d.Reset()
-	d.Write(data)
-	return d.checkSum()
+	once(data, &hash)
+	return
 }

@@ -1247,14 +1247,14 @@ export const native$crypto$sha1$constantTimeSum = hashConstantTimeSum;
 export const native$crypto$internal$fips140$hmac$sum = hmacSum;
 export const native$crypto$internal$fips140$pbkdf2$derive = pbkdf2;
 
-export const native$crypto$md5$once = (p: S<number>, out: number[]): boolean => hashOnce(md5, p, out);
-export const native$crypto$sha1$once = (p: S<number>, out: number[]): boolean => hashOnce(sha1, p, out);
-export const native$crypto$sha256$once256 = (p: S<number>, out: number[]): boolean => hashOnce(sha256, p, out);
-export const native$crypto$sha256$once224 = (p: S<number>, out: number[]): boolean => hashOnce(sha224, p, out);
-export const native$crypto$sha512$once512 = (p: S<number>, out: number[]): boolean => hashOnce(sha512, p, out);
-export const native$crypto$sha512$once384 = (p: S<number>, out: number[]): boolean => hashOnce(sha384, p, out);
-export const native$crypto$sha512$once512_224 = (p: S<number>, out: number[]): boolean => hashOnce(sha512_224, p, out);
-export const native$crypto$sha512$once512_256 = (p: S<number>, out: number[]): boolean => hashOnce(sha512_256, p, out);
+export const native$crypto$md5$once = (p: S<number>, out: number[]): void => hashOnce(md5, p, out);
+export const native$crypto$sha1$once = (p: S<number>, out: number[]): void => hashOnce(sha1, p, out);
+export const native$crypto$sha256$once256 = (p: S<number>, out: number[]): void => hashOnce(sha256, p, out);
+export const native$crypto$sha256$once224 = (p: S<number>, out: number[]): void => hashOnce(sha224, p, out);
+export const native$crypto$sha512$once512 = (p: S<number>, out: number[]): void => hashOnce(sha512, p, out);
+export const native$crypto$sha512$once384 = (p: S<number>, out: number[]): void => hashOnce(sha384, p, out);
+export const native$crypto$sha512$once512_224 = (p: S<number>, out: number[]): void => hashOnce(sha512_224, p, out);
+export const native$crypto$sha512$once512_256 = (p: S<number>, out: number[]): void => hashOnce(sha512_256, p, out);
 
 // ---- crypto/internal/fips140/aes ----
 

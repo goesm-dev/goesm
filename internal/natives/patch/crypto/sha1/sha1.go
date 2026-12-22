@@ -10,9 +10,8 @@ type state struct{}
 // newState returns a state for d.
 func newState(d *digest) *state
 
-// once stores the hash of data the host computes in out, and reports whether
-// the host has SHA-1.
-func once(data []byte, out *[Size]byte) bool
+// once stores the hash of data in out.
+func once(data []byte, out *[Size]byte)
 
 // constantTimeSum is sum in a time that does not depend on how many bytes of
 // the last block there are.
@@ -103,11 +102,9 @@ func (d *digest) constSum() (hash [Size]byte) {
 
 // Sum returns the SHA-1 checksum of the data.
 func Sum(data []byte) (hash [Size]byte) {
-	if !fips140only.Enforced() && once(data, &hash) {
-		return
+	if fips140only.Enforced() {
+		panic("crypto/sha1: use of SHA-1 is not allowed in FIPS 140-only mode")
 	}
-	var d digest
-	d.Reset()
-	d.Write(data)
-	return d.checkSum()
+	once(data, &hash)
+	return
 }

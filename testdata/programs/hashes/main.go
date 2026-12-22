@@ -36,7 +36,7 @@ var hashes = []struct {
 
 // lengths are around the ends of blocks and of what the runtime keeps to
 // hash at once.
-var lengths = []int{0, 1, 55, 56, 57, 63, 64, 65, 111, 112, 113, 127, 128, 129, 191, 256, 257, 511, 1000, 1023, 1024, 1025, 1100, 4096, 70001}
+var lengths = []int{0, 1, 55, 56, 57, 63, 64, 65, 111, 112, 113, 127, 128, 129, 191, 256, 257, 511, 1000, 1023, 1024, 1025, 1100, 4096, 65535, 65537, 70001}
 
 func message(n int) []byte {
 	b := make([]byte, n)
@@ -112,6 +112,32 @@ func macs(new func() hash.Hash) {
 type plain struct{ hash.Hash }
 
 func main() {
+	all()
+
+	// The runtime loads node:crypto only once it has hashed 512 KiB. These
+	// states are older.
+	olds := make([]hash.Hash, 0, 2*len(hashes))
+	for _, h := range hashes {
+		for _, n := range []int{100, 3000} {
+			old := h.new()
+			old.Write(message(n))
+			olds = append(olds, old)
+		}
+	}
+	fmt.Printf("%x\n", sha256.Sum256(make([]byte, 1<<20)))
+	for _, old := range olds {
+		fmt.Printf("%x", old.Sum(nil))
+		old.Write(message(7))
+		fmt.Printf(" %x", old.Sum(nil))
+		old.Write(message(2000))
+		fmt.Printf(" %x", old.Sum(nil))
+		old.Reset()
+		fmt.Printf(" %x\n", old.Sum(nil))
+	}
+	all()
+}
+
+func all() {
 	for _, h := range hashes {
 		fmt.Println(h.name, h.new().Size(), h.new().BlockSize())
 		for _, n := range []int{0, 1, 7, 64, 100, 128, 1024, 1500} {

@@ -1,8 +1,8 @@
-// AES in the modes of crypto/cipher. The host's node:crypto encrypts where
-// there is one, unless the message is so short that the call would take
-// longer than the functions on int32 values here, which do elsewhere. Like
-// Go's code for processors without AES instructions, these look up tables at
-// indexes that depend on the key and the data.
+// AES in the modes of crypto/cipher. The host's node:crypto encrypts where it
+// is loaded (see hostCrypto), unless the message is so short that the call
+// would take longer than the functions on int32 values here. Like Go's code
+// for processors without AES instructions, these look up tables at indexes
+// that depend on the key and the data.
 
 import { hostBytes, hostCrypto } from "./hash.ts";
 import type { S, Slice } from "./index.ts";
@@ -194,11 +194,13 @@ const missing: Record<string, boolean> = /* @__PURE__ */ Object.create(null);
 // the cipher, or null for a message that is too short (n is for hostMin) and
 // for a cipher that the host does not have, for which f throws.
 function hosted<T>(k: AESKey, mode: string, n: number, f: (c: any, name: string) => T): T | null {
-  if (n < hostMin || hostCrypto() === null) return null;
+  if (n < hostMin) return null;
+  const c = hostCrypto(2 * n);
+  if (c === null) return null;
   const name = "aes-" + 8 * k.key.length + "-" + mode;
   if (missing[name]) return null;
   try {
-    return f(hostCrypto(), name);
+    return f(c, name);
   } catch {
     missing[name] = true;
     return null;

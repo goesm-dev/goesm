@@ -227,8 +227,13 @@ func others() {
 
 func main() {
 	blocks()
-	cbc()
-	ctr()
-	gcm()
-	others()
+	// The runtime loads node:crypto only once it has hashed or encrypted some
+	// hundred kilobytes.
+	for range 2 {
+		cbc()
+		ctr()
+		gcm()
+		others()
+		sha256.Sum256(make([]byte, 1<<20))
+	}
 }

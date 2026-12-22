@@ -1,30 +1,21 @@
 //go:build goesm
 
-// goesm's patch of package crypto/sha256: Sum256 and Sum224 ask the host's
-// SHA-2 where there is one.
+// goesm's patch of package crypto/sha256: the runtime (runtime/src/hash.ts)
+// hashes in Sum256 and Sum224, without a state.
 package sha256
 
-// once256 and once224 store the sum of data the host computes, if it
-// has the hash function.
-func once256(data []byte, out *[Size]byte) bool
-func once224(data []byte, out *[Size224]byte) bool
+// once256 and once224 store the sum of data in out.
+func once256(data []byte, out *[Size]byte)
+func once224(data []byte, out *[Size224]byte)
 
 // Sum256 returns the SHA256 checksum of the data.
 func Sum256(data []byte) (sum [Size]byte) {
-	if !once256(data, &sum) {
-		h := New()
-		h.Write(data)
-		h.Sum(sum[:0])
-	}
+	once256(data, &sum)
 	return
 }
 
 // Sum224 returns the SHA224 checksum of the data.
 func Sum224(data []byte) (sum [Size224]byte) {
-	if !once224(data, &sum) {
-		h := New224()
-		h.Write(data)
-		h.Sum(sum[:0])
-	}
+	once224(data, &sum)
 	return
 }

@@ -3,14 +3,15 @@
 // have node:crypto), and functions on int32 values here elsewhere, as in
 // browsers, whose crypto.subtle answers only asynchronously.
 
-import { hostBuiltin } from "./host.ts";
+import { hostBuiltin, hostHasBuiltins } from "./host.ts";
 import type { S } from "./index.ts";
 import { Slice, newBytes, stringToBytes, uncalled } from "./index.ts";
 
 // A HashAlg is a hash function.
 interface HashAlg {
   name: string; // OpenSSL's
-  block: number; // the size of its blocks in bytes
+  size: number; // the size of the hash in bytes
+  block: number; // that of the blocks
   // iv is the initial state, as 32-bit words: SHA-512's words are two each,
   // the high one first.
   iv: Int32Array;
@@ -20,28 +21,44 @@ interface HashAlg {
   host: boolean | null; // whether the host has it, once asked
 }
 
-const hashAlg = (name: string, block: number, iv: Int32Array, compress: HashAlg["compress"], little = false): HashAlg =>
-  ({ name, block, iv, compress, little, host: null });
+const hashAlg = (name: string, size: number, block: number, iv: Int32Array, compress: HashAlg["compress"], little = false): HashAlg =>
+  ({ name, size, block, iv, compress, little, host: null });
 
+// nodeCrypto is node:crypto, undefined until it is loaded, and null where the
+// host has none.
 let nodeCrypto: any = undefined;
 
-// hostCrypto returns node:crypto, or null where the host has none.
-export function hostCrypto(): any {
-  if (nodeCrypto === undefined) nodeCrypto = hostBuiltin("crypto");
-  return nodeCrypto;
+// Hosts take 3 to 5 ms to load node:crypto, in which the functions here hash
+// about loadWork bytes with SHA-256. They do so for the first loadWork bytes, so
+// that a program that hashes little does not load it at all. work is how much
+// they did.
+const loadWork = 1 << 19;
+let work = 0;
+
+// hostCrypto returns node:crypto for work that would take the runtime as long
+// as SHA-256 of n bytes, or null where the host does not have it, or while it
+// is not worth loading.
+export function hostCrypto(n: number): any {
+  if (nodeCrypto === undefined) {
+    if (!hostHasBuiltins()) nodeCrypto = null;
+    else if ((work += n) >= loadWork) nodeCrypto = hostBuiltin("crypto");
+  }
+  return nodeCrypto ?? null;
 }
 
-// hostHas reports whether the host has the hash function a: builds of
-// OpenSSL can lack MD5, or refuse it.
-function hostHas(a: HashAlg): boolean {
+// hostHash returns hostCrypto(n) if it has the hash function a, or null:
+// builds of OpenSSL can lack MD5, or refuse it.
+function hostHash(a: HashAlg, n: number): any {
+  const c = hostCrypto(n);
+  if (c === null) return null;
   if (a.host === null) {
     try {
-      a.host = hostCrypto().createHash(a.name).copy().digest().length > 0;
+      a.host = c.createHash(a.name).copy().digest().length > 0;
     } catch {
       a.host = false;
     }
   }
-  return a.host;
+  return a.host ? c : null;
 }
 
 // hostBytes returns the bytes of p for a function of the host.
@@ -53,33 +70,40 @@ export function hostBytes(p: S<number>): Uint8Array {
   return new Uint8Array(all ? a : a.slice(o, end));
 }
 
-// hostDigest returns the host's hash of p, as a string of its bytes, which
-// costs both engines less than a Buffer.
-function hostDigest(name: string, p: Uint8Array): string {
-  const c = hostCrypto();
-  return c.hash ? c.hash(name, p, "latin1") : c.createHash(name).update(p).digest("latin1");
+// putString stores the bytes of s in out from o on.
+function putString(out: Uint8Array | number[], o: number, s: string): void {
+  for (let i = 0; i < s.length; i++) out[o + i] = s.charCodeAt(i);
 }
 
-// putString stores the bytes of s in out, which may be longer.
-function putString(out: number[], s: string): void {
-  for (let i = 0; i < s.length; i++) out[i] = s.charCodeAt(i);
+// hash stores the hash of p in out from o on. The host's hash is a string of
+// its bytes, which costs both engines less than a Buffer.
+function hash(a: HashAlg, p: Uint8Array, out: Uint8Array | number[], o: number): void {
+  const n = p.length, c = hostHash(a, n + 64);
+  if (c !== null) {
+    putString(out, o, c.hash ? c.hash(a.name, p, "latin1") : c.createHash(a.name).update(p).digest("latin1"));
+    return;
+  }
+  const h = a.iv.slice(), end = n - (n % a.block);
+  a.compress(h, p, 0, end);
+  a.compress(h, pad, 0, padding(a, p, end, n, n >>> 0, Math.floor(n / 4294967296)));
+  putHash(a, out, o, h);
 }
 
-// hashOnce stores the hash of p the host computes in out, and reports
-// whether the host has the hash function.
-export function hashOnce(a: HashAlg, p: S<number>, out: number[]): boolean {
-  if (!hostHas(a)) return false;
-  putString(out, hostDigest(a.name, hostBytes(p)));
-  return true;
+// hashOnce stores the hash of p in out.
+export function hashOnce(a: HashAlg, p: S<number>, out: number[]): void {
+  hash(a, hostBytes(p), out, 0);
 }
 
-// hostMax is the most bytes a HashState keeps for the host to hash at once.
+// hostMax is the most bytes a HashState keeps for the host to hash at once,
+// and keepMax that before node:crypto is loaded: when these are too few, the
+// message can be long enough to be worth loading it.
 const hostMax = 1024;
+const keepMax = 1 << 16;
 
 // A HashState is the state of a hash.Hash. It is in one of three modes:
 //
-//   - kept: buf holds the n bytes written so far, at most hostMax, which the
-//     host hashes at once in sum.
+//   - kept: buf holds the n bytes written so far, at most hostMax or keepMax,
+//     which sum hashes at once.
 //   - host: the host's Hash object has taken the bytes.
 //   - own: h is the state after the whole blocks, and buf holds the n bytes
 //     after them.
@@ -91,30 +115,29 @@ const hostMax = 1024;
 export class HashState {
   a: HashAlg;
   marshals: boolean;
-  hosted: boolean;
-  h: Int32Array | null;
-  buf: Uint8Array;
+  h: Int32Array | null = null;
+  buf = empty;
   n = 0;
   lo = 0; // the number of bytes written, as two uint32s
   hi = 0;
   host: any = null;
 
-  constructor(a: HashAlg, marshals: boolean, hosted = hostHas(a)) {
+  constructor(a: HashAlg, marshals: boolean) {
     this.a = a;
     this.marshals = marshals;
-    this.hosted = hosted;
-    this.h = hosted ? null : a.iv.slice();
-    this.buf = empty;
+    this.reset();
   }
 
   reset(): void {
     this.n = this.lo = this.hi = 0;
     this.host = null;
-    this.h = this.hosted ? null : this.a.iv.slice();
+    this.h = null;
+    hostCrypto(0);
+    if (nodeCrypto === null || this.a.host === false) this.own();
   }
 
   clone(): HashState {
-    const s = new HashState(this.a, this.marshals, this.hosted);
+    const s = new HashState(this.a, this.marshals);
     s.h = this.h && this.h.slice();
     s.reserve(this.n);
     s.buf.set(this.buf.subarray(0, this.n));
@@ -125,10 +148,12 @@ export class HashState {
     return s;
   }
 
-  // reserve makes room for n bytes in buf.
+  // reserve makes room for n bytes in buf, and for some more.
   reserve(n: number): void {
     if (n <= this.buf.length) return;
-    const b = newBytes(!this.hosted ? this.a.block : n > 256 ? hostMax : 256);
+    let size = this.h !== null ? this.a.block : 256;
+    while (size < n) size *= 4;
+    const b = newBytes(size);
     if (this.n > 0) b.set(this.buf);
     this.buf = b;
   }
@@ -139,15 +164,16 @@ export class HashState {
     this.lo = lo >>> 0;
     this.hi = (this.hi + Math.floor(lo / 4294967296)) >>> 0;
     if (this.h === null && this.host === null) {
-      if (this.n + len <= hostMax) {
+      if (this.n + len <= (this.marshals || nodeCrypto ? hostMax : keepMax)) {
         this.reserve(this.n + len);
         this.keep(p, 0, len);
         return;
       }
-      if (this.marshals) {
+      const c = this.marshals ? null : hostHash(this.a, loadWork);
+      if (c === null) {
         this.own();
       } else {
-        this.host = hostCrypto().createHash(this.a.name).update(this.buf.subarray(0, this.n));
+        this.host = c.createHash(this.a.name).update(this.buf.subarray(0, this.n));
         this.n = 0;
       }
     }
@@ -191,40 +217,37 @@ export class HashState {
     this.n -= end;
   }
 
-  // sum stores the hash of the bytes written so far in out.
-  sum(out: number[]): void {
-    if (this.h !== null) {
-      const h = this.h.slice();
-      this.a.compress(h, pad, 0, this.padding());
-      putWords(out, h, this.a.little);
+  // sum stores the hash of the bytes written so far in out from o on.
+  sum(out: Uint8Array | number[], o = 0): void {
+    const { a, n } = this;
+    if (this.host !== null) {
+      putString(out, o, this.host.copy().digest("latin1"));
+    } else if (this.h === null) {
+      hash(a, this.buf.subarray(0, n), out, o);
     } else {
-      putString(out, this.digest());
+      const h = this.h.slice();
+      a.compress(h, pad, 0, padding(a, this.buf, 0, n, this.lo, this.hi));
+      putHash(a, out, o, h);
     }
-  }
-
-  // digest returns the hash the host computes, which is not in the mode own.
-  digest(): string {
-    if (this.host !== null) return this.host.copy().digest("latin1");
-    return hostDigest(this.a.name, this.buf.subarray(0, this.n));
-  }
-
-  // padding stores the end of the message in pad, the bytes in buf and the
-  // padding, which ends in the message's length in bits, and returns its
-  // size, one block or two.
-  padding(): number {
-    const { n, lo } = this, { block, little } = this.a;
-    const end = n + 1 + block / 8 <= block ? block : 2 * block;
-    pad.set(this.buf.subarray(0, n));
-    pad[n] = 0x80;
-    pad.fill(0, n + 1, end);
-    putWord(pad, end - (little ? 8 : 4), lo << 3, little);
-    putWord(pad, end - (little ? 4 : 8), (this.hi << 3) | (lo >>> 29), little);
-    return end;
   }
 }
 
 const empty = /* @__PURE__ */ new Uint8Array(0);
 const pad = /* @__PURE__ */ new Uint8Array(256);
+
+// padding stores the end of a message in pad, the bytes p[from:to] and the
+// padding, which ends in the message's length in bits, and returns its size,
+// one block or two. The message has hi<<32 | lo bytes.
+function padding(a: HashAlg, p: Uint8Array, from: number, to: number, lo: number, hi: number): number {
+  const { block, little } = a, n = to - from;
+  const end = n + 1 + block / 8 <= block ? block : 2 * block;
+  for (let i = 0; i < n; i++) pad[i] = p[from + i];
+  pad[n] = 0x80;
+  pad.fill(0, n + 1, end);
+  putWord(pad, end - (little ? 8 : 4), lo << 3, little);
+  putWord(pad, end - (little ? 4 : 8), (hi << 3) | (lo >>> 29), little);
+  return end;
+}
 
 // newHash returns the state of d, a pointer to a struct which is a
 // hash.Hash.
@@ -246,8 +269,8 @@ export function hashSave(s: HashState, out: number[]): void {
   if (s.host !== null) uncalled();
   if (s.h === null) (s = s.clone()).own();
   const h = s.h!, { block } = s.a;
-  putWords(out, h, false);
-  let o = 4 * h.length;
+  let o = 0;
+  for (const x of h) putWord(out, o, x, false), (o += 4);
   for (let i = 0; i < block; i++) out[o++] = i < s.n ? s.buf[i] : 0;
   putWord(out, o, s.hi, false);
   putWord(out, o + 4, s.lo, false);
@@ -266,33 +289,32 @@ export function hashLoad(s: HashState, p: Slice<number>): void {
 }
 
 // hashConstantTimeSum is s.sum with as many blocks to compress whatever
-// s.n is. After its first call s hashes in the mode own, which leaves no
-// whole block to sum.
+// s.n is. After its first call s hashes in the mode own until it is reset,
+// which leaves no whole block to sum.
 export function hashConstantTimeSum(s: HashState, out: number[]): void {
-  s.hosted = false;
-  if (s.host !== null) return putString(out, s.digest());
+  if (s.host !== null) return s.sum(out);
   if (s.h === null) s.own();
-  const { block, compress } = s.a, h = s.h!.slice();
-  const one = -(s.padding() === block);
+  const { a } = s, { block, compress } = a, h = s.h!.slice();
+  const one = -(padding(a, s.buf, 0, s.n, s.lo, s.hi) === block);
   compress(h, pad, 0, block);
   const h2 = h.slice();
   compress(h2, pad, block, 2 * block);
-  putWords(out, h.map((x, i) => (x & one) | (h2[i] & ~one)), false);
+  putHash(a, out, 0, h.map((x, i) => (x & one) | (h2[i] & ~one)));
 }
 
 let padded = empty;
 
-// hmacSum stores the hash of opad and the hash of s in out if the host
-// computes them, and reports whether it does.
+// hmacSum stores the hash of opad and the hash of s in out if s is in a mode
+// from which this takes the fewest blocks, and reports whether it is.
 export function hmacSum(inner: any, opad: Slice<number>, out: number[]): boolean {
   const s = inner?.st;
   if (!(s instanceof HashState) || s.h !== null) return false;
-  const d = s.digest(), { block, name } = s.a;
-  const n = block + d.length;
-  if (padded.length !== n) padded = new Uint8Array(n);
-  padded.set(hostBytes(opad));
-  for (let i = block; i < n; i++) padded[i] = d.charCodeAt(i - block);
-  putString(out, hostDigest(name, padded));
+  const { block, size } = s.a;
+  if (padded.length !== block + size) padded = new Uint8Array(block + size);
+  s.sum(padded, block);
+  const a: any = opad.$array, o = opad.$offset;
+  for (let i = 0; i < block; i++) padded[i] = a[o + i];
+  hash(s.a, padded, out, 0);
   return true;
 }
 
@@ -302,28 +324,33 @@ export function hmacSum(inner: any, opad: Slice<number>, out: number[]): boolean
 export function pbkdf2(d: any, password: string, salt: S<number>, iter: number, size: number, key: Slice<number>): boolean {
   const s = d?.st;
   if (!(s instanceof HashState)) return false;
-  const { a } = s, out = hostBytes(key);
+  const { a } = s, { block } = a, out = hostBytes(key);
   iter = Math.max(iter, 1);
   let pw = hostBytes(stringToBytes(password));
-  if (s.hosted) {
+  const c = hostHash(a, 2 * block * iter * (out.length / size));
+  if (c !== null) {
     try {
-      out.set(hostCrypto().pbkdf2Sync(pw, hostBytes(salt), iter, out.length, a.name));
+      out.set(c.pbkdf2Sync(pw, hostBytes(salt), iter, out.length, a.name));
       return true;
     } catch {
       // The host limits iter, workerd to 100,000.
     }
   }
-  const { block, compress } = a;
-  const hash = (): HashState => new HashState(a, false, false);
+  const { compress } = a;
+  const start = (): HashState => {
+    const s = new HashState(a, true);
+    s.own();
+    return s;
+  };
   const write = (s: HashState, p: Uint8Array): HashState => (s.write(new Slice(p as any, 0, p.length, p.length)), s);
-  const sum = (s: HashState): Uint8Array => (s.sum(u as any), u);
+  const sum = (s: HashState): Uint8Array => (s.sum(u), u);
   const u = new Uint8Array(size);
-  if (pw.length > block) pw = sum(write(hash(), pw)).slice();
-  const padded = (x: number): HashState => write(hash(), new Uint8Array(block).map((_, i) => pw[i] ^ x));
+  if (pw.length > block) pw = sum(write(start(), pw)).slice();
+  const padded = (x: number): HashState => write(start(), new Uint8Array(block).map((_, i) => pw[i] ^ x));
   const inner = padded(0x36), outer = padded(0x5c);
   // The last block of the hash of a pad and a hash.
   const last = write(inner.clone(), u);
-  last.padding();
+  padding(a, last.buf, 0, last.n, last.lo, last.hi);
   const b = pad.slice(0, block), h = new Int32Array(a.iv.length);
   for (let i = 1, o = 0; o < out.length; i++, o += size) {
     const first = inner.clone();
@@ -355,9 +382,9 @@ function putWord(p: Uint8Array | number[], o: number, x: number, little: boolean
   p[o + 3] = (x >>> (s ^ 24)) & 0xff;
 }
 
-// putWords stores as many of the words h in out as it takes.
-function putWords(out: number[], h: Int32Array, little: boolean): void {
-  for (let i = 0; i < h.length && 4 * i < out.length; i++) putWord(out, 4 * i, h[i], little);
+// putHash stores the hash whose words are h in out from o on.
+function putHash(a: HashAlg, out: Uint8Array | number[], o: number, h: Int32Array): void {
+  for (let i = 0; 4 * i < a.size; i++) putWord(out, o + 4 * i, h[i], a.little);
 }
 
 // ---- the compression functions ----
@@ -653,27 +680,27 @@ function carry(a: number, b: number): number {
 
 // ---- the hash functions ----
 
-export const md5 = /* @__PURE__ */ hashAlg("md5", 64, /* @__PURE__ */ Int32Array.of(0x67452301, 0xefcdab89, 0x98badcfe, 0x10325476), md5Blocks, true);
-export const sha1 = /* @__PURE__ */ hashAlg("sha1", 64, /* @__PURE__ */ Int32Array.of(0x67452301, 0xefcdab89, 0x98badcfe, 0x10325476, 0xc3d2e1f0), sha1Blocks);
-export const sha256 = /* @__PURE__ */ hashAlg("sha256", 64, /* @__PURE__ */ Int32Array.of(
+export const md5 = /* @__PURE__ */ hashAlg("md5", 16, 64, /* @__PURE__ */ Int32Array.of(0x67452301, 0xefcdab89, 0x98badcfe, 0x10325476), md5Blocks, true);
+export const sha1 = /* @__PURE__ */ hashAlg("sha1", 20, 64, /* @__PURE__ */ Int32Array.of(0x67452301, 0xefcdab89, 0x98badcfe, 0x10325476, 0xc3d2e1f0), sha1Blocks);
+export const sha256 = /* @__PURE__ */ hashAlg("sha256", 32, 64, /* @__PURE__ */ Int32Array.of(
   0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
 ), sha256Blocks);
-export const sha224 = /* @__PURE__ */ hashAlg("sha224", 64, /* @__PURE__ */ Int32Array.of(
+export const sha224 = /* @__PURE__ */ hashAlg("sha224", 28, 64, /* @__PURE__ */ Int32Array.of(
   0xc1059ed8, 0x367cd507, 0x3070dd17, 0xf70e5939, 0xffc00b31, 0x68581511, 0x64f98fa7, 0xbefa4fa4,
 ), sha256Blocks);
-export const sha512 = /* @__PURE__ */ hashAlg("sha512", 128, /* @__PURE__ */ Int32Array.of(
+export const sha512 = /* @__PURE__ */ hashAlg("sha512", 64, 128, /* @__PURE__ */ Int32Array.of(
   0x6a09e667, 0xf3bcc908, 0xbb67ae85, 0x84caa73b, 0x3c6ef372, 0xfe94f82b, 0xa54ff53a, 0x5f1d36f1,
   0x510e527f, 0xade682d1, 0x9b05688c, 0x2b3e6c1f, 0x1f83d9ab, 0xfb41bd6b, 0x5be0cd19, 0x137e2179,
 ), sha512Blocks);
-export const sha384 = /* @__PURE__ */ hashAlg("sha384", 128, /* @__PURE__ */ Int32Array.of(
+export const sha384 = /* @__PURE__ */ hashAlg("sha384", 48, 128, /* @__PURE__ */ Int32Array.of(
   0xcbbb9d5d, 0xc1059ed8, 0x629a292a, 0x367cd507, 0x9159015a, 0x3070dd17, 0x152fecd8, 0xf70e5939,
   0x67332667, 0xffc00b31, 0x8eb44a87, 0x68581511, 0xdb0c2e0d, 0x64f98fa7, 0x47b5481d, 0xbefa4fa4,
 ), sha512Blocks);
-export const sha512_224 = /* @__PURE__ */ hashAlg("sha512-224", 128, /* @__PURE__ */ Int32Array.of(
+export const sha512_224 = /* @__PURE__ */ hashAlg("sha512-224", 28, 128, /* @__PURE__ */ Int32Array.of(
   0x8c3d37c8, 0x19544da2, 0x73e19966, 0x89dcd4d6, 0x1dfab7ae, 0x32ff9c82, 0x679dd514, 0x582f9fcf,
   0x0f6d2b69, 0x7bd44da8, 0x77e36f73, 0x04c48942, 0x3f9d85a8, 0x6a1d36c8, 0x1112e6ad, 0x91d692a1,
 ), sha512Blocks);
-export const sha512_256 = /* @__PURE__ */ hashAlg("sha512-256", 128, /* @__PURE__ */ Int32Array.of(
+export const sha512_256 = /* @__PURE__ */ hashAlg("sha512-256", 32, 128, /* @__PURE__ */ Int32Array.of(
   0x22312194, 0xfc2bf72c, 0x9f555fa3, 0xc84c64c2, 0x2393b86b, 0x6f53b151, 0x96387719, 0x5940eabd,
   0x96283ee2, 0xa88effe3, 0xbe5e1e25, 0x53863992, 0x2b0199fc, 0x2c85b8aa, 0x0eb72ddc, 0x81c52ca2,
 ), sha512Blocks);
