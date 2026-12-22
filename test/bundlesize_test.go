@@ -24,6 +24,9 @@ func TestBundleSize(t *testing.T) {
 		// 363 KB when unicode's tables and every type were kept, 29 KB
 		// with CaseRanges, which the engine's case mapping does without.
 		{"./upper", 20_000},
+		// 71 KB with unicode's tables of categories and cases, which the
+		// engine's character classes and case mapping do without.
+		{"./words", 28_000},
 		// 133 KB; 36 KB with slices' pdqsortOrdered, which sort.Ints of
 		// a []int does without.
 		{"./sorted", 28_000},
@@ -57,11 +60,15 @@ func TestBundleSize(t *testing.T) {
 		// their async callers; 564 KB when reflection could get any value
 		// stored in an interface value, as the Transport is in a
 		// RoundTripper, with the certificates of its TLS configuration and
-		// their big.Ints, which fmt prints with a method.
-		{"./httpget", 480_000},
+		// their big.Ints, which fmt prints with a method; 425 KB with
+		// GODEBUG's bisect matcher and os.File, for the logger.
+		{"./httpget", 400_000},
 		// 553 KB with encoding/json, json v2 and jsontext, which the
 		// runtime's decoder does without.
 		{"./jsondecode", 45_000},
+		// 162 KB when log's standard logger and Fprintf(os.Stderr, ...)
+		// wrote through os.File, with internal/poll and syscall.
+		{"./logs", 130_000},
 		// 28 KB when the initializers of encoding/json, reflect and
 		// net/netip (unique.Make), internal/godebug and syscall (the
 		// host's fs) ran in a program that imports them through another

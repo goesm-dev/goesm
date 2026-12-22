@@ -329,8 +329,35 @@ export function native$internal$strconv$formatDecimal(u: bigint, neg: boolean): 
   return neg ? "-" + s : s;
 }
 
+// The general categories of runes, from the engine's Unicode tables instead of
+// Go's. A page of 256 runes is classified when one of its runes is first asked
+// for, with one scan per category, and kept: a byte per rune with the flags of
+// the constants in the unicode patch (graphic.go).
+const runeCategories = [/\p{Lu}+/gu, /\p{Ll}+/gu, /[\p{Lt}\p{Lm}\p{Lo}]+/gu, /\p{M}+/gu, /\p{N}+/gu, /\p{P}+/gu, /\p{S}+/gu, /\p{Zs}+/gu];
+function pageRunes(page: number): string {
+  let runes = "";
+  for (let i = 0; i < 256; i++) runes += String.fromCodePoint((page << 8) | i);
+  return runes;
+}
+let runePages: (Uint8Array | undefined)[] | null = null;
+function runePage(page: number): Uint8Array {
+  const flags = new Uint8Array(256), runes = pageRunes(page);
+  const width = page > 0xff ? 2 : 1; // code units per rune
+  runeCategories.forEach((category, k) => {
+    for (const m of runes.matchAll(category)) flags.fill(1 << k, m.index / width, (m.index + m[0].length) / width);
+  });
+  return flags;
+}
+export function native$unicode$runeClass(r: number): number {
+  if (r < 0 || r > 0x10ffff) return 0;
+  const page = (runePages ??= new Array(0x1100))[r >> 8] ??= runePage(r >> 8);
+  return page[r & 0xff];
+}
+
 // strconv.IsPrint beyond Latin-1, and the graphic runes it leaves out
-// (patch strconv/quote.go): the engine's Unicode tables instead of Go's.
+// (patch strconv/quote.go). Quoting is in nearly every bundle, for an error's
+// message, and seldom of a rune beyond Latin-1: a pattern each is smaller than
+// runeClass.
 const printRune = /^[\p{L}\p{M}\p{N}\p{P}\p{S}]$/u;
 const spaceRune = /^\p{Zs}$/u;
 export function native$strconv$isPrint(r: number): boolean {
@@ -403,19 +430,33 @@ export function native$strings$lowerASCII(s: string): string {
 // mapping is the rune itself, except for U+0130 (to i) and the Greek letters
 // with ypogegrammeni (to the ones with prosgegrammeni).
 export function native$unicode$lowerRune(r: number): number {
-  if (r < 0 || r > 0x10ffff) return r;
+  if (!hasCase(r)) return r;
   const l = String.fromCodePoint(r).toLowerCase();
   const c = l.codePointAt(0)!;
   if (l.length === (c > 0xffff ? 2 : 1)) return c;
   return r === 0x130 ? 0x69 : r;
 }
 export function native$unicode$upperRune(r: number): number {
-  if (r < 0 || r > 0x10ffff) return r;
+  if (!hasCase(r)) return r;
   const u = String.fromCodePoint(r).toUpperCase();
   const c = u.codePointAt(0)!;
   if (u.length === (c > 0xffff ? 2 : 1)) return c;
   if (r >= 0x1f80 && r <= 0x1faf && (r & 15) < 8) return r + 8;
   return r === 0x1fb3 || r === 0x1fc3 || r === 0x1ff3 ? r + 9 : r;
+}
+// hasCase reports whether the engine maps the case of a rune in the page of
+// 256 runes that has r. Few pages do, and a loop over the runes of a script or
+// a character class asks for thousands of runes that have none.
+let casePages: Uint8Array | null = null; // per page: 0 not known, 1 without case, 2 with
+function hasCase(r: number): boolean {
+  if (r < 0 || r > 0x10ffff) return false;
+  const page = r >> 8;
+  let c = (casePages ??= new Uint8Array(0x1100))[page];
+  if (c === 0) {
+    const runes = pageRunes(page);
+    casePages[page] = c = runes.toLowerCase() === runes && runes.toUpperCase() === runes ? 1 : 2;
+  }
+  return c === 2;
 }
 
 // slices.Sort of integers and strings (see the slices patch). A Go string's
@@ -702,6 +743,110 @@ export function native$strings$trimUnicodeSpace(s: string): string {
     break;
   }
   return s.substring(lo, hi);
+}
+
+// strings.IndexAny, LastIndexAny, Trim, TrimLeft and TrimRight (see the
+// strings patch). A valid UTF-8 sequence in a string is the rune the Go
+// functions decode there, so it is looked for in the set as a substring.
+// inSet reports whether set has the rune r, of width w, at s[i]: a rune
+// U+FFFD, also an invalid byte, is in it if set has any of these.
+function inSet(set: string, s: string, i: number, r: number, w: number): boolean {
+  if (r !== 0xfffd) return set.indexOf(w === 1 ? s[i] : s.substring(i, i + w)) >= 0;
+  for (let j = 0; j < set.length; j += $R.r1) if (decodeRuneAt(set, j) === r) return true;
+  return false;
+}
+
+// lastRuneAt is decodeRuneAt for the rune that ends at s[hi].
+function lastRuneAt(s: string, hi: number): number {
+  const c = s.charCodeAt(hi - 1);
+  if (c >= 0x80) {
+    let k = 2;
+    while (k < 4 && (s.charCodeAt(hi - k) & 0xc0) === 0x80) k++;
+    const r = k <= hi ? decodeRuneAt(s, hi - k) : 0;
+    if ($R.r1 === k && k <= hi) return r;
+  }
+  $R.r1 = 1;
+  return c < 0x80 ? c : 0xfffd;
+}
+
+// anyREs are the RegExps of the sets IndexAny searched for lately, most of
+// which are constants of the program: a character class of the ASCII bytes
+// and the other runes' bytes, null if the set has U+FFFD or an invalid
+// byte.
+const anyREs = new Map<string, RegExp | null>();
+function anyRE(set: string): RegExp | null {
+  let re = anyREs.get(set);
+  if (re !== undefined) return re;
+  let bytes = "", runes = "";
+  re = null;
+  for (let i = 0; i < set.length; i += $R.r1) {
+    const r = decodeRuneAt(set, i);
+    if (r === 0xfffd) break;
+    if (r < 0x80) bytes += "\\x" + (r < 16 ? "0" : "") + r.toString(16);
+    else runes += "|" + set.substring(i, i + $R.r1);
+    if (i + $R.r1 === set.length) re = new RegExp(bytes === "" ? runes.substring(1) : "[" + bytes + "]" + runes);
+  }
+  if (anyREs.size >= 100) anyREs.clear();
+  anyREs.set(set, re);
+  return re;
+}
+
+export function native$strings$indexAny(s: string, chars: string): number {
+  if (chars === "" || s === "") return -1;
+  const re = anyRE(chars);
+  if (re !== null) return s.search(re);
+  for (let i = 0, w; i < s.length; i += w) {
+    const r = decodeRuneAt(s, i);
+    w = $R.r1;
+    if (inSet(chars, s, i, r, w)) return i;
+  }
+  return -1;
+}
+export function native$strings$lastIndexAny(s: string, chars: string): number {
+  for (let i = s.length; i > 0;) {
+    const r = lastRuneAt(s, i), w = $R.r1;
+    i -= w;
+    if (inSet(chars, s, i, r, w)) return i;
+  }
+  return -1;
+}
+export function native$strings$trimAny(s: string, cutset: string, left: boolean, right: boolean): string {
+  let lo = 0, hi = s.length;
+  // The right end first, as Go does, which matters for a rune cut off by
+  // the removal of an invalid byte.
+  while (right && hi > 0) {
+    const r = lastRuneAt(s, hi), w = $R.r1;
+    if (!inSet(cutset, s, hi - w, r, w)) break;
+    hi -= w;
+  }
+  while (left && lo < hi) {
+    let r = decodeRuneAt(s, lo), w = $R.r1;
+    if (lo + w > hi) (r = 0xfffd), (w = 1);
+    if (!inSet(cutset, s, lo, r, w)) break;
+    lo += w;
+  }
+  return s.substring(lo, hi);
+}
+
+// strings.Fields of an ASCII string, Repeat, and EqualFold up to the first
+// byte that is not ASCII (see the strings patch).
+export function native$strings$fieldsASCII(s: string): S<string> {
+  return sliceLit((s.match(/[^\t-\r ]+/g) as string[] | null) ?? []);
+}
+export function native$strings$repeatString(s: string, n: number): string {
+  return s.repeat(n);
+}
+export function native$strings$equalFoldASCII(s: string, t: string): number {
+  const n = Math.min(s.length, t.length);
+  for (let i = 0; i < n; i++) {
+    const a = s.charCodeAt(i), b = t.charCodeAt(i);
+    if ((a | b) >= 0x80) return i;
+    if (a !== b) {
+      const l = a | 0x20;
+      if (l !== (b | 0x20) || l < 0x61 || l > 0x7a) return -2;
+    }
+  }
+  return s.length === t.length ? -1 : -2;
 }
 
 // strings.Split with an empty separator (see the strings patch): the
@@ -2163,15 +2308,24 @@ export function native$fmt$writeStd(fd: number, s: string): string {
   }
 }
 
+// The standard logger's output (patch log/log.go), without os.File.
+export function native$log$writeStderr(b: Slice<number> | null): string {
+  return native$fmt$writeStd(2, bytesToString(b));
+}
+
 // ---- internal/godebug and runtime/debug ----
 
-// GODEBUG settings come from the host's environment at start-up; goesm has
-// no default GODEBUG of its own, and no runtime metrics.
-export function native$internal$godebug$writeStderr(b: Slice<number> | null): void {
-  if (b === null) return;
-  let s = "";
-  for (let i = 0; i < b.$length; i++) s += String.fromCharCode(b.$array[b.$offset + i]);
-  writeStd(2, s);
+// GODEBUG settings come from the host's environment at start-up, and goesm has
+// no default GODEBUG of its own. The last setting of a name counts. One with a
+// pattern of the call stacks it is for (name=value#pattern) is off, as there
+// are no call stacks to match.
+let godebug: string | null = null;
+export function native$internal$godebug$value(name: string): string {
+  godebug ??= "," + fromJSString(gproc?.env?.GODEBUG ?? "");
+  const i = godebug.lastIndexOf("," + name + "=");
+  if (i < 0) return "";
+  const v = godebug.slice(i + name.length + 2).split(",", 1)[0];
+  return v.includes("#") ? "" : v;
 }
 // crypto/internal/fips140's service indicator and crypto/fips140's bypass
 // flag are per-goroutine in gc; goroutines never run in parallel here, and
@@ -2218,11 +2372,6 @@ export function native$crypto$internal$boring$sig$StandardCrypto(): void {}
 export function native$crypto$fips140$setBypass(): void { fipsBypass = true; }
 export function native$crypto$fips140$isBypassed(): boolean { return fipsBypass; }
 export function native$crypto$fips140$unsetBypass(): void { fipsBypass = false; }
-export function native$internal$godebug$setUpdate(update: (def: string, env: string) => void): void {
-  update(fromJSString(""), fromJSString(gproc?.env?.GODEBUG ?? ""));
-}
-export function native$internal$godebug$registerMetric(_name: string, _read: () => bigint): void {}
-export function native$internal$godebug$setNewIncNonDefault(_f: (name: string) => () => void): void {}
 
 // The runtime/debug knobs have nothing to tune in a JS host: each setter
 // records its value and returns the previous one.
