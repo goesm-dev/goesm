@@ -5,9 +5,11 @@ import (
 	"go/constant"
 	"go/token"
 	"go/types"
+	"slices"
 	"strings"
 
 	"golang.org/x/tools/go/packages"
+	"golang.org/x/tools/go/types/typeutil"
 )
 
 // Which interface methods the program calls. A method table entry keeps
@@ -251,6 +253,7 @@ func (p *Program) reachFrom(leftOut map[string]bool) {
 		}
 	}
 	seen := map[*types.Func]bool{}
+	callsValue := func(t types.Type) {} // set below
 	p.linkProvides = map[*types.Func]string{}
 	var use func(fn *types.Func)
 	use = func(fn *types.Func) {
@@ -273,6 +276,13 @@ func (p *Program) reachFrom(leftOut map[string]bool) {
 		if b, ok := decls[fn]; ok && !seen[fn] && !leftOut[fn.FullName()] {
 			seen[fn] = true
 			queue = append(queue, b)
+		} else if !ok && !seen[fn] {
+			// JavaScript calls the functions that a function without a
+			// body gets.
+			seen[fn] = true
+			for i := 0; i < fn.Signature().Params().Len(); i++ {
+				callsValue(fn.Signature().Params().At(i).Type())
+			}
 		}
 	}
 	called := func(m *types.Func) {
@@ -382,42 +392,22 @@ func (p *Program) reachFrom(leftOut map[string]bool) {
 		}
 		delete(pendingField, f)
 	}
-	// Reflection reads a field without a selector, and a function read
-	// that way can be called through reflect.Value.Call, itself or by a
-	// method of its type, or after a type assertion of its Interface() to
-	// its function type. Once reachable code can do either, the fields that
-	// may be called are live.
-	var asserted []types.Type // the function types asserted to
-	// An assertion to a type parameter asserts to the function types
-	// instantiations pass as type arguments.
-	var typeArgs []types.Type
-	for _, pkg := range p.Pkgs {
-		for _, inst := range pkg.TypesInfo.Instances {
-			for i := 0; i < inst.TypeArgs.Len(); i++ {
-				if t := inst.TypeArgs.At(i); isSignature(t) {
-					typeArgs = append(typeArgs, t)
-				}
-			}
-		}
-	}
-	paramAsserted := false
+	// Reflection reads a field without a selector, unless it is unexported.
+	// The function it finds there runs if reflection calls it, or if
+	// reachable code calls a function value of its signature: reflection may
+	// have converted the function to another type, stored it in a variable
+	// or passed it to a type assertion. Once reachable code does either, the
+	// fields that reflection can read are live.
+	var valueCalls []*types.Signature // the function values that reachable code calls
+	var seenCalls typeutil.Map
 	callable := func(f *types.Var) bool {
-		if p.liveReflects.callsValues() || p.liveReflects.calls && p.msets.MethodSet(f.Type()).Len() > 0 {
-			return true
+		r := p.liveReflects
+		if !r.used || !f.Exported() && !r.newAt {
+			return false
 		}
-		for _, t := range asserted {
-			if types.Identical(t, f.Type()) {
-				return true
-			}
-		}
-		if paramAsserted {
-			for _, t := range typeArgs {
-				if types.Identical(t, f.Type()) {
-					return true
-				}
-			}
-		}
-		return false
+		return r.callsValues() || r.usedOutside && p.abi.givesAny || slices.ContainsFunc(valueCalls, func(sig *types.Signature) bool {
+			return mayUnify(f.Type().Underlying(), sig, nil, nil)
+		})
 	}
 	recheckFields = func() {
 		for f := range pendingField {
@@ -426,24 +416,14 @@ func (p *Program) reachFrom(leftOut map[string]bool) {
 			}
 		}
 	}
-	assertTo := func(info *types.Info, e ast.Expr) {
-		if e == nil {
-			return
-		}
-		tv, ok := info.Types[e]
-		if !ok || !tv.IsType() {
-			return
-		}
-		switch {
-		case isTypeParam(tv.Type):
-			if !paramAsserted && len(typeArgs) > 0 {
-				paramAsserted = true
-				recheckFields()
-			}
-		case isSignature(tv.Type):
-			asserted = append(asserted, tv.Type)
+	callsValue = func(t types.Type) {
+		if sig, ok := under(t).(*types.Signature); ok && seenCalls.Set(sig, true) == nil {
+			valueCalls = append(valueCalls, sig)
 			recheckFields()
 		}
+	}
+	for _, sig := range p.abi.gives {
+		callsValue(sig)
 	}
 	// Reflection calls methods by name (MethodByName with a name known at
 	// compile time) or any exported method (Method, MethodByName with
@@ -505,12 +485,12 @@ func (p *Program) reachFrom(leftOut map[string]bool) {
 				if sel, ok := b.info.Selections[n]; ok && sel.Kind() == types.FieldVal && !assigned[n] {
 					liveField(p.fieldVar(sel.Obj().(*types.Var)))
 				}
-			case *ast.TypeAssertExpr:
-				assertTo(b.info, n.Type)
-			case *ast.CaseClause:
-				for _, e := range n.List {
-					assertTo(b.info, e)
+			case *ast.CallExpr:
+				if _, static := typeutil.Callee(b.info, n).(*types.Func); !static && b.info.Types[ast.Unparen(n.Fun)].IsValue() {
+					callsValue(b.info.TypeOf(n.Fun))
 				}
+			case *ast.RangeStmt:
+				callsValue(b.info.TypeOf(n.X))
 			case *ast.Ident:
 				if f := p.funcFieldStores[n]; f != nil && !fieldLive[f] && p.stdField(f) && !callable(f) {
 					if fn, ok := b.info.Uses[n].(*types.Func); ok {

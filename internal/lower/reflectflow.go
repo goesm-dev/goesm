@@ -25,6 +25,7 @@ type reflectUses struct {
 	lookups, values nameSet
 	exprs           bool
 
+	used      bool // uses a function of package reflect
 	moves     bool // assigns or converts values to other types, in any way
 	sets      bool // stores values in what a Value refers to
 	calls     bool // calls functions or methods
@@ -36,8 +37,10 @@ type reflectUses struct {
 	// The program gets the pointers of values, as an unsafe.Pointer or a
 	// uintptr, or makes values of pointers (NewAt), in packages other than
 	// typedPointers and the standard library, which only compares and
-	// prints the pointers of values.
-	unsafePtrs, uintPtrs, newAt bool
+	// prints the pointers of values. Nor do these packages pass on a
+	// function they find in a value, other than by calling it, and
+	// usedOutside says that another package uses reflection.
+	unsafePtrs, uintPtrs, newAt, usedOutside bool
 }
 
 // A nameSet is a set of names, or of all names.
@@ -122,16 +125,20 @@ func (p *Program) reflectRef(r *reflectUses, pkg *packages.Package, obj types.Ob
 		return false
 	}
 	other := !p.std[pkg] && !typedPointers[pkg.PkgPath]
+	if fn.Pkg() != nil && fn.Pkg().Path() == "reflect" {
+		set(&r.used, true)
+		set(&r.usedOutside, other)
+	}
 	switch p.reflectFunc(fn) {
 	case "(reflect.Type).Method", "(reflect.Type).Methods":
-		more = r.lookups.add("", false)
+		more = r.lookups.add("", false) || more
 	case "(reflect.Type).MethodByName":
-		more = r.lookups.add(name, known)
+		more = r.lookups.add(name, known) || more
 	case "(reflect.Value).Method", "(reflect.Value).Methods":
-		more = r.lookups.add("", false)
+		more = r.lookups.add("", false) || more
 		more = r.values.add("", false) || more
 	case "(reflect.Value).MethodByName":
-		more = r.lookups.add(name, known)
+		more = r.lookups.add(name, known) || more
 		more = r.values.add(name, known) || more
 	case "(reflect.Value).Set", "(reflect.Value).SetIterKey", "(reflect.Value).SetIterValue", "reflect.Copy":
 		set(&r.sets, true)
