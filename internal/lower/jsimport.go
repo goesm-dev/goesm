@@ -616,9 +616,10 @@ func (pe *pkgEmitter) emitJSImportFunc(fd *ast.FuncDecl, fn *types.Func, d *jsIm
 
 // emitJSImportVars initializes the package variables imported from
 // JavaScript, before the package's other variables (the modules they come
-// from are evaluated before this one). Those whose conversion runs no code
-// of the imported value (jsKept) are declared here, with a pure expression:
-// bundlers drop an import nothing uses with its module.
+// from are evaluated before this one). A js.Value is declared here, with a
+// pure expression: bundlers drop an import nothing uses with its module. The
+// conversion to any other type may run code of the imported value: a getter
+// of a property it reads, or the valueOf or toString of an object.
 func (pe *pkgEmitter) emitJSImportVars(vars map[*types.Var]*jsImport, fe *funcEmitter) {
 	scope := pe.pkg.Types.Scope()
 	for _, name := range scope.Names() {
@@ -628,7 +629,7 @@ func (pe *pkgEmitter) emitJSImportVars(vars map[*types.Var]*jsImport, fe *funcEm
 		}
 		init := pe.fromJSExpr(v.Type(), pe.jsImportBinding(vars[v]))
 		mark := pe.tab.mark(v.Pos())
-		if !jsKept(v.Type()) {
+		if !isJSValue(v.Type()) {
 			pe.vars.ln("%s%s = %s;", mark, fe.varRef(v), init)
 			continue
 		}
@@ -637,21 +638,4 @@ func (pe *pkgEmitter) emitJSImportVars(vars map[*types.Var]*jsImport, fe *funcEm
 		}
 		pe.vars.ln("%slet %s: %s = /* @__PURE__ */ (() => %s)();", mark, fe.nameOf(v), pe.varTSType(v), init)
 	}
-}
-
-// jsKept reports whether the conversion of a JavaScript value to Go type t
-// keeps the value: a js.Value and a function wrap it, a string, a number
-// and a boolean are it. Converting one to another type reads its properties
-// or elements, which may be getters.
-func jsKept(t types.Type) bool {
-	if isJSValue(t) {
-		return true
-	}
-	switch u := under(t).(type) {
-	case *types.Basic:
-		return u.Info()&(types.IsString|types.IsBoolean|types.IsInteger|types.IsFloat) != 0
-	case *types.Signature:
-		return true
-	}
-	return false
 }

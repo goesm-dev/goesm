@@ -1,3 +1,2 @@
-// Only variables that nothing uses import this module.
-export const LABEL = "in a module nothing uses";
-export const panel = { title: LABEL };
+// Only a variable that nothing uses imports this module.
+export const panel = { title: "in a module nothing uses" };

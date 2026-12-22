@@ -49,7 +49,7 @@ var version string
 func renderPDF(doc js.Value) (js.Value, error) // pdf.ts loads on the first call
 ```
 
-A package variable is initialized before the package's other variables, from the value the module exports when the Go package is initialized. A bundler leaves out a variable that nothing uses if its type is `js.Value`, a function type, a string, a number or a boolean, and the module it comes from if nothing else needs it. The conversion to any other type, a struct for example, reads the properties of the value, which may be getters, so it stays.
+A package variable is initialized before the package's other variables, from the value the module exports when the Go package is initialized. A bundler leaves out a variable that nothing uses if its type is `js.Value`, and the module it comes from if nothing else needs it. The conversion to any other type may run code of the value, a getter of a property for example, so it stays.
 
 ## Conversions
 

@@ -121,13 +121,19 @@ export function restamp(s: { Time: Date; Name: string }): { Time: Date; Name: st
   return { Time: new Date(s.Time.getTime() + 1000), Name: s.Name + "!" };
 }
 
-let reads = 0;
+let converted = 0;
 export const settings = {
   get Name(): string {
-    reads++;
+    converted++;
     return "a";
   },
 };
-export function settingsRead(): number {
-  return reads;
+export const answer = {
+  valueOf(): number {
+    converted++;
+    return 42;
+  },
+};
+export function conversions(): number {
+  return converted;
 }
