@@ -30,6 +30,7 @@ import {
 } from "./index.ts";
 import type { S } from "./index.ts";
 import { fmtFixed, fmtShortest, formatFloat64, mayTie, parseFloat64, roundToEven, sprintf, tieScale } from "./fmt.ts";
+import { AESKey, aesDecrypt, aesEncrypt, cbcDecrypt, cbcEncrypt, ctrXOR, gcmOpen, gcmSeal } from "./aes.ts";
 import { type HashState, hashConstantTimeSum, hashLoad, hashOnce, hashSave, hmacSum, md5, newHash, pbkdf2, sha1, sha224, sha256, sha384, sha512, sha512_224, sha512_256 } from "./hash.ts";
 import { jsonMarshal, jsonSyntax, jsonUnmarshal, registerJSONErrors, registerTypeOf } from "./json.ts";
 import { addEnumValue, addField, endPlan, newEnum, newPlan, protoMarshal, protoUnmarshal } from "./protojson.ts";
@@ -1254,6 +1255,17 @@ export const native$crypto$sha512$once512 = (p: S<number>, out: number[]): boole
 export const native$crypto$sha512$once384 = (p: S<number>, out: number[]): boolean => hashOnce(sha384, p, out);
 export const native$crypto$sha512$once512_224 = (p: S<number>, out: number[]): boolean => hashOnce(sha512_224, p, out);
 export const native$crypto$sha512$once512_256 = (p: S<number>, out: number[]): boolean => hashOnce(sha512_256, p, out);
+
+// ---- crypto/internal/fips140/aes ----
+
+export const native$crypto$internal$fips140$aes$newKey = (key: S<number>): AESKey => new AESKey(key);
+export const native$crypto$internal$fips140$aes$encrypt = aesEncrypt;
+export const native$crypto$internal$fips140$aes$decrypt = aesDecrypt;
+export const native$crypto$internal$fips140$aes$cbcEncrypt = cbcEncrypt;
+export const native$crypto$internal$fips140$aes$cbcDecrypt = cbcDecrypt;
+export const native$crypto$internal$fips140$aes$ctrXOR = ctrXOR;
+export const native$crypto$internal$fips140$aes$gcm$sealAES = gcmSeal;
+export const native$crypto$internal$fips140$aes$gcm$openAES = gcmOpen;
 
 // ---- crypto/internal/fips140/sha3 ----
 
