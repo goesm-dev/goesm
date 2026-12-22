@@ -388,6 +388,89 @@ test("JS calling ABI: a Go function and its wrapper", async () => {
   assert.equal(abi.callGoFunc(rt.box(t, f), ["あ"]), "あ!");
 });
 
+test("JS calling ABI: the Go value an object was made of", async () => {
+  const src = "../../runtime/src/";
+  const rt = await import(new URL(src + "index.ts", import.meta.url).href);
+  const abi = await import(new URL(src + "jsabi.ts", import.meta.url).href);
+  class Point {
+    X = 0;
+    Tags = null;
+    $clone() { return Object.assign(new Point(), this); }
+  }
+  const point = rt.structOf([["X", rt.tInt, 0, `json:"x"`], ["Tags", rt.sliceOf(rt.tString), 0, `json:"tags"`]], Point);
+  const p = point.zero();
+  p.X = 1;
+  p.Tags = new rt.Slice(["a", "b", "c"], 1, 1, 2);
+  const list = rt.sliceOf(point), byName = rt.mapOf(rt.tString, rt.ptrTo(point));
+  const points = new rt.Slice([p], 0, 1, 1);
+
+  // Not asked to, goToJS remembers nothing.
+  assert.equal(abi.sourceType(abi.goToJS(list, points, true)), undefined);
+  abi.keepSources(true);
+  const js = abi.goToJS(list, points, true);
+  const ptr = abi.goToJS(rt.ptrTo(point), p, true);
+  const none = abi.goToJS(list, null, true);
+  const m = rt.makeMap(rt.tString);
+  rt.mapSet(m, "p", p);
+  const o = abi.goToJS(byName, m, true);
+  // What a js.Value stands for is not made of it.
+  const doc = { a: 1 };
+  const value = rt.named("syscall/js", "Value");
+  rt.setUnderlying(value, rt.structOf([], class {}));
+  assert.equal(abi.goToJS(rt.ptrTo(value), { ref: rt.toRef(doc) }, true), doc);
+  assert.equal(abi.sourceType(doc), undefined);
+  abi.keepSources(false);
+
+  assert.deepEqual(js, [{ x: 1, tags: ["b"] }]);
+  assert.deepEqual(Reflect.ownKeys(js[0]), ["x", "tags"]);
+  assert.equal(abi.sourceType(js), list);
+  assert.equal(abi.sourceOf(list, js).$array, points.$array);
+  assert.equal(abi.sourceOf(point, js[0]), p);
+  assert.equal(abi.sourceOf(rt.sliceOf(rt.tInt), js), undefined);
+  assert.equal(abi.sourceOf(list, none), null);
+  assert.equal(abi.sourceOf(byName, o), m);
+  // The slice has no room to append to that another slice may hold.
+  const tags = abi.sourceOf(rt.sliceOf(rt.tString), js[0].tags);
+  assert.deepEqual([tags.$array, tags.$offset, tags.$length, tags.$capacity], [p.Tags.$array, 1, 1, 1]);
+  // A pointer is one to the same struct, and a struct of it a copy; a struct
+  // is no pointer to itself.
+  assert.equal(abi.sourceOf(rt.ptrTo(point), ptr), p);
+  assert.equal(abi.sourceOf(rt.ptrTo(point), o.p), p);
+  assert.equal(abi.sourceOf(rt.ptrTo(point), js[0]), undefined);
+  const copy = abi.jsToGo(point, abi.sourceOf(point, ptr), true);
+  assert.notEqual(copy, p);
+  assert.equal(copy.X, 1);
+  // A copy of the object, and a Proxy of it, may differ from the Go value.
+  for (const x of [{ ...js[0] }, new Proxy(js[0], {}), structuredClone(js[0]), doc]) assert.equal(abi.sourceOf(point, x), undefined);
+  // An object that stands for another takes its source, also none.
+  const spread = { ...js[0] };
+  abi.moveSource(spread, js[0]);
+  assert.equal(abi.sourceOf(point, spread), p);
+  abi.moveSource(spread, doc);
+  assert.equal(abi.sourceOf(point, spread), undefined);
+  assert.equal(abi.sourceType(spread), undefined);
+
+  assert.equal(abi.fieldType(point, "tags"), rt.sliceOf(rt.tString));
+  assert.equal(abi.fieldType(point, "Tags"), undefined);
+});
+
+test("JS calling ABI: counting what is handed on as it is", async () => {
+  const src = "../../runtime/src/";
+  const rt = await import(new URL(src + "index.ts", import.meta.url).href);
+  const abi = await import(new URL(src + "jsabi.ts", import.meta.url).href);
+  const any = rt.interfaceOf([]);
+  const count = (t, v) => {
+    const n = abi.handed;
+    abi.goToJS(t, v, true);
+    return abi.handed - n;
+  };
+  assert.equal(count(rt.sliceOf(rt.tString), new rt.Slice(["a", "b"], 0, 2, 2)), 0);
+  assert.equal(count(any, rt.box(rt.tInt, 1)), 0);
+  const c = new rt.Complex(1, 2), tComplex = rt.tComplex128;
+  assert.equal(count(tComplex, c), 1);
+  assert.equal(count(rt.sliceOf(any), new rt.Slice([rt.box(tComplex, c), null, rt.box(tComplex, c)], 0, 3, 3)), 2);
+});
+
 test("JS calling ABI: a time.Time is a Date", async () => {
   const m = await load("GOESM_JSEXPORT");
   const at = m.Launch();

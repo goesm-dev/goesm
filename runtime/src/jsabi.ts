@@ -23,7 +23,8 @@
 //	|                                  | its JSON, a string)                |
 //
 // Everything is copied: a slice or struct changed on the other side does not
-// change the original.
+// change the original. The code around a program may ask for the Go values
+// the copies were made of (keepSources).
 //
 // The exported functions and methods of the package a build starts from are
 // called from JavaScript through wrappers (exportWrapper in
@@ -45,11 +46,11 @@ import {
   tBool, tFloat64, tInt64, tString, tUnsafePointer,
 } from "./index.ts";
 
-function jsValueKind(t: Type): number {
-  if (t.pkgPath !== "syscall/js") return 0;
-  if (t.name === "Value") return 1;
-  if (t.name === "Func") return 2;
-  return 0;
+// crossesAs is how the struct type t crosses: field by field (""), or as what
+// one of these types stands for.
+function crossesAs(t: Type): "" | "Value" | "Func" | "Time" {
+  if (t.pkgPath === "syscall/js" && (t.name === "Value" || t.name === "Func")) return t.name;
+  return isTime(t) ? "Time" : "";
 }
 
 // jsString converts a JS value Go declared a string to a Go string.
@@ -69,6 +70,58 @@ export function jsUint64(x: any): bigint {
   return BigInt.asUintN(64, typeof x === "bigint" ? x : BigInt(jsInt(x)));
 }
 
+// handed counts the values goToJS passed on as they are, handles and
+// js.Values: what it returned without counting one holds copies only, in which
+// a caller that looks for them (gosfc's bridge shows a handle as an object of
+// its fields) finds none.
+export let handed = 0;
+
+// While keepSources is on, goToJS remembers the Go value it makes the object
+// of a slice, a map or a struct of, and sourceOf(t, o) is the value of type t
+// the object o was made of, if any. Code that passes o on to Go can so pass
+// what a Go call would, instead of converting o back: gosfc's bridge does for
+// what the template of a component passes to another component. The slice it
+// gives has no capacity beyond its length, so that appending to it does not
+// write to the array of another.
+//
+// sourceType(o) is the type of the value o was made of, and moveSource gives
+// an object equal to from, or a copy of it, the source of from, if any.
+let remember: ((o: object, t: Type, v: any) => void) | null = null;
+export function keepSources(on: boolean): void { remember = on ? Source.set : null; }
+export function sourceType(o: object): Type | undefined { return Source.type(o); }
+export function moveSource(to: object, from: object): void {
+  const t = Source.type(from);
+  if (t || Source.type(to)) Source.set(to, t, t && Source.value(from));
+}
+export function sourceOf(t: Type, o: object): any {
+  const s = Source.type(o);
+  // A pointer to a struct is the struct, of which a field takes a copy.
+  if (s === undefined || s !== t && !(s.kind === Kind.Pointer && s.elem === t)) return undefined;
+  const v = Source.value(o);
+  return v instanceof Slice ? new Slice(v.$array, v.$offset, v.$length, v.$length) : v;
+}
+
+// Source adds the type and the value to an object as private fields, which
+// neither a copy of the object nor any code that looks at it sees.
+const Source = /* @__PURE__ */ (() => {
+  class Returned { constructor(o: object) { return o; } }
+  return class Source extends Returned {
+    #t: Type | undefined;
+    #v: any;
+    static type(o: any): Type | undefined { return #t in o ? o.#t : undefined; }
+    static value(o: any): any { return o.#v; }
+    static set(o: any, t: Type | undefined, v: any): void {
+      if (!(#t in o)) new Source(o);
+      o.#t = t;
+      o.#v = v;
+    }
+  };
+})();
+function made<T extends object>(o: T, t: Type, v: any): T {
+  if (remember !== null) remember(o, t, v);
+  return o;
+}
+
 // goToJS converts the Go value v of type t to a JavaScript value. ex is set
 // for the results of exported functions, where Go values without a
 // JavaScript counterpart are handles (see the top of this file).
@@ -78,18 +131,19 @@ export function goToJS(t: Type, v: any, ex = false): any {
       return toJSString(v);
     case Kind.Slice: {
       // A nil slice is an empty array, as JavaScript code would return.
-      if (v === null) return t.elem!.kind === Kind.Uint8 ? new Uint8Array(0) : [];
+      if (v === null) return made(t.elem!.kind === Kind.Uint8 ? new Uint8Array(0) : [], t, v);
       const s = v as Slice<any>, a = s.$array, o = s.$offset, n = s.$length;
       if (t.elem!.kind === Kind.Uint8) {
-        if (a instanceof Uint8Array) return a.slice(o, o + n);
+        if (a instanceof Uint8Array) return made(a.slice(o, o + n), t, v);
         const b = new Uint8Array(n);
         for (let i = 0; i < n; i++) b[i] = a[o + i];
-        return b;
+        return made(b, t, v);
       }
-      const out = new Array(n);
-      if (plain(t.elem!)) for (let i = 0; i < n; i++) out[i] = a[o + i];
-      else for (let i = 0; i < n; i++) out[i] = goToJS(t.elem!, a[o + i], ex);
-      return out;
+      const e = t.elem!, out = new Array(n);
+      if (e.kind === Kind.String) for (let i = 0; i < n; i++) out[i] = toJSString(a[o + i]);
+      else if (plain(e)) for (let i = 0; i < n; i++) out[i] = a[o + i];
+      else for (let i = 0; i < n; i++) out[i] = goToJS(e, a[o + i], ex);
+      return made(out, t, v);
     }
     case Kind.Array:
       return plain(t.elem!) ? (v as any[]).slice() : (v as any[]).map((x) => goToJS(t.elem!, x, ex));
@@ -98,46 +152,62 @@ export function goToJS(t: Type, v: any, ex = false): any {
         if (!ex) plainPanic(`goesm: a ${t.str} cannot be passed to JavaScript`);
         const m = new Map();
         if (v !== null) for (const [k, x] of mapRange(v as GoMap<any, any>)) m.set(goToJS(t.key!, k, ex), goToJS(t.elem!, x, ex));
-        return m;
+        return made(m, t, v);
       }
       const o: Record<string, any> = {};
       if (v !== null) for (const [k, x] of mapRange(v as GoMap<any, any>)) setProp(o, toJSString(k), goToJS(t.elem!, x, ex));
-      return o;
+      return made(o, t, v);
     }
     case Kind.Struct: {
-      switch (jsValueKind(t)) {
-        case 1: return fromRef(v.ref);
-        case 2: return fromRef(v.Value.ref);
-      }
-      if (isTime(t)) return timeToJS(t, v);
-      const o: Record<string, any> = {};
       const fs = jsFields(t);
-      for (const f of fs) {
-        if (!f.flatten) setProp(o, f.name, goToJS(f.type, v[f.prop], ex));
+      switch (fs.as) {
+        case "Value": handed++; return fromRef(v.ref);
+        case "Func": handed++; return fromRef(v.Value.ref);
+        case "Time": return timeToJS(t, v);
+      }
+      const o: Record<string, any> = {};
+      for (let i = 0; i < fs.length; i++) {
+        const f = fs[i], x = v[f.prop];
+        if (f.simple) o[f.name] = typeof x === "string" ? toJSString(x) : x;
+        else if (!f.flatten) setProp(o, f.name, goToJS(f.type, x, ex));
         else {
-          const p = goToJS(f.type, v[f.prop], ex && f.type.kind !== Kind.Pointer); // null for a nil *T: no fields, as encoding/json
+          const p = goToJS(f.type, x, ex && f.type.kind !== Kind.Pointer); // null for a nil *T: no fields, as encoding/json
           // As in encoding/json, a field of the outer struct hides one of
           // the same name further down.
           if (p !== null) for (const k of Object.keys(p)) if (!fs.direct.has(k) && !Object.hasOwn(o, k)) setProp(o, k, p[k]);
         }
       }
-      return o;
+      return made(o, t, v);
     }
     case Kind.Pointer:
       if (v === null) return null;
-      if (ex && isHandle(t)) return withJSMethods(t, v);
+      if (ex && isHandle(t)) {
+        handed++;
+        return withJSMethods(t, v);
+      }
+      if (remember !== null && t.elem!.kind === Kind.Struct && jsFields(t.elem!).as === "") {
+        const o = goToJS(t.elem!, v, ex);
+        remember(o, t, v);
+        return o;
+      }
       return goToJS(t.elem!, t.elem!.kind === Kind.Struct || t.elem!.kind === Kind.Array ? v : v.v, ex);
     case Kind.Interface:
       if (v === null) return null;
       if (ex) {
         if (t === errorType) return goError(v);
-        if (t.imethods.length > 0) return v;
+        if (t.imethods.length > 0) {
+          handed++;
+          return v;
+        }
       }
       return goToJS(v.t, v.v, ex);
     case Kind.Func:
       return v === null ? null : goFuncToJS(t, v, ex);
     case Kind.Complex64: case Kind.Complex128: case Kind.Chan: case Kind.UnsafePointer:
-      if (ex) return v;
+      if (ex) {
+        handed++;
+        return v;
+      }
       plainPanic(`goesm: a ${t.str} cannot be passed to JavaScript`);
   }
   return v;
@@ -301,6 +371,7 @@ interface JSField {
   prop: string; // the Go value's property
   name: string; // the JS object's
   type: Type;
+  simple: boolean; // its values are strings, or the same in Go and JavaScript
   flatten: boolean; // an embedded struct or *struct without a json name: its fields are the object's
 }
 
@@ -309,14 +380,14 @@ interface JSField {
 // (a json tag name, or the Go name), without those tagged "-". An embedded struct or
 // pointer to struct, exported or not, promotes its fields; an embedded
 // time.Time or *time.Time, which is a Date, is a field named Time.
-type JSFields = JSField[] & { direct: Set<string> }; // direct: the names of the fields not flattened
+type JSFields = JSField[] & { direct: Set<string>; as: ReturnType<typeof crossesAs> }; // direct: the names of the fields not flattened; as: how the struct crosses (crossesAs)
 
 const fieldCache = /* @__PURE__ */ new WeakMap<Type, JSFields>();
 
 function jsFields(t: Type): JSFields {
   let fs = fieldCache.get(t);
   if (fs) return fs;
-  fs = Object.assign([] as JSField[], { direct: new Set<string>() });
+  fs = Object.assign([] as JSField[], { direct: new Set<string>(), as: crossesAs(t) });
   for (const f of t.fields) {
     const e = f.type.kind === Kind.Pointer ? f.type.elem! : f.type;
     const promotes = f.embedded && e.kind === Kind.Struct && !isTime(e);
@@ -324,11 +395,18 @@ function jsFields(t: Type): JSFields {
     const m = /(?:^|\s)js:"([^"]*)"/.exec(f.tag) ?? /(?:^|\s)json:"([^"]*)"/.exec(f.tag);
     const tagName = m ? m[1].split(",")[0] : "";
     if (tagName === "-") continue;
-    fs.push({ prop: f.prop, name: tagName || f.name, type: f.type, flatten: promotes && !tagName });
-    if (!promotes || tagName) fs.direct.add(tagName || f.name);
+    const name = tagName || f.name;
+    fs.push({ prop: f.prop, name, type: f.type, simple: (f.type.kind === Kind.String || plain(f.type)) && name !== "__proto__", flatten: promotes && !tagName });
+    if (!promotes || tagName) fs.direct.add(name);
   }
   fieldCache.set(t, fs);
   return fs;
+}
+
+// fieldType is the type of the field of the struct type t that is name in
+// JavaScript, for sourceOf; the fields of an embedded struct are not looked up.
+export function fieldType(t: Type, name: string): Type | undefined {
+  return jsFields(t).find((f) => f.name === name && !f.flatten)?.type;
 }
 
 // plain reports whether values of t are the same in Go and JavaScript.
@@ -549,15 +627,15 @@ export function jsToGo(t: Type, x: any, ex = false, embedding: Type[] | null = n
       return m;
     }
     case Kind.Struct: {
-      const v = t.zero();
-      switch (jsValueKind(t)) {
-        case 1: v.ref = toRef(x); return v;
-        case 2: v.Value.ref = toRef(x); return v;
+      const v = t.zero(), fs = jsFields(t);
+      switch (fs.as) {
+        case "Value": v.ref = toRef(x); return v;
+        case "Func": v.Value.ref = toRef(x); return v;
       }
       if (x === null || x === undefined) return v;
       if (t.ctor !== null && x instanceof t.ctor) return x.$clone(t);
-      if (isTime(t)) return timeFromJS(t, v, x);
-      for (const f of jsFields(t)) {
+      if (fs.as === "Time") return timeFromJS(t, v, x);
+      for (const f of fs) {
         if (f.flatten) {
           const e = f.type.kind === Kind.Pointer ? f.type.elem! : f.type;
           if (e === t || embedding?.includes(e)) continue;
