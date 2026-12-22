@@ -38,7 +38,7 @@ go test ./...
 | `TestExamples` | `examples/*` が Node.js (インストールされていれば Bun でも) で動き、`output.txt` どおりに出力する |
 | `TestTSC` | 出力した TypeScript が、`@ts-nocheck` の行を除くと strict な `tsc` の型検査を通る。その行がある状態でも、TypeScript の呼び出し側には Go の型が見える |
 | `TestOxlint` | build した ESM に oxlint の correctness の指摘がない |
-| `TestPrograms` | `testdata/programs` の command が native Go と goesm (Node.js と Bun) で同じ出力をし、同じ status で終了する |
+| `TestPrograms` | `testdata/programs` の command が native Go と goesm (Node.js と Bun) で同じ出力をし、同じ status で終了する。`no-host` ファイルがある command は、ブラウザと同じように Node.js の module なしでも実行する |
 | `TestRandomInts` | 8〜32 bit の整数を使うランダムな関数が、通常の build と `GOESM_INT32=all` の build の両方で、native Go と同じ値を返す (`GOESM_INTS=n` で新しい seed の program を n 個実行する) |
 | `TestToolexec` | `-toolexec` program による module と標準 library の書き換えが、`go build` と同じように goesm の出力に反映される (`testdata/toolexec`) |
 | `TestFetch` | HTTP client が `fetch` を使い、素の `net.Dialer` を持つ Transport でも同様で、独自の dialer は引き続き呼ばれる (`testdata/fetch`、local の server に対して) |

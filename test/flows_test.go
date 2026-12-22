@@ -226,6 +226,10 @@ var (
 			{decl: "func call$k(f $F) string { return f($T{}) }", body: "h$k := call$k", to: "h$k($e)"},
 			{body: "s$k := \"\"\nfunc() { y$k := $e; defer func() { s$k = y$k($T{}) }() }()", to: "s$k"},
 			{body: "c$k := make(chan string)\ngo func(f $F) { c$k <- f($T{}) }($e)", to: "<-c$k"},
+			{body: "c$k := make(chan string)\ny$k := $e\ntime.AfterFunc(0, func() { c$k <- y$k($T{}) })", to: "<-c$k"},
+			{decl: "func same$k(f $F) $F { return f }\nvar _ = same$k($f)", to: "same$k($e)($T{})"},
+			{decl: "func pair$k(f $F) (_, _ $F) { return $f, f }", body: "_, h$k := pair$k($e)", to: "h$k($T{})"},
+			{decl: "func call$k(f $F) string { return f($T{}) }\nvar _ = []func($F) string{call$k}", to: "call$k($e)"},
 		},
 		"I": {
 			{to: "$e.$M($T{})"},
@@ -247,6 +251,7 @@ import (
 	"reflect"
 	"sync"
 	"sync/atomic"
+	"time"
 	"unsafe"
 )
 
@@ -257,6 +262,7 @@ var (
 	_ = reflect.TypeOf
 	_ sync.Mutex
 	_ atomic.Bool
+	_ time.Duration
 	_ unsafe.Pointer
 )
 

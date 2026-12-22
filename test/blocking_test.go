@@ -48,7 +48,7 @@ func TestBlockingExplained(t *testing.T) {
 		}
 		got[name] = strings.Join(steps, "\n")
 	}
-	sleep := "sleep.go:56: receives from a channel"
+	sleep := "sleep.go:57: receives from a channel"
 	want := map[string]string{
 		"(main.queue).next": "main.go:17: receives from a channel",
 		"main.read": "main.go:24: calls the method next of main.source, which may be (main.queue).next\n" +

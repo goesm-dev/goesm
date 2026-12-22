@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -58,6 +59,12 @@ func TestPrograms(t *testing.T) {
 					continue
 				}
 				compare(t, rt, runProgram(t, rt, bundle), want)
+			}
+			// A program with a no-host file also runs without the modules of
+			// the host, as in a browser.
+			if _, err := os.Stat(filepath.Join(dir, name, "no-host")); err == nil {
+				js := "process.getBuiltinModule = undefined; await import(" + strconv.Quote(filepath.ToSlash(bundle)) + ")"
+				compare(t, "node, without its modules", runProgram(t, "node", "--input-type=module", "-e", js), want)
 			}
 			// A program with a parts file, or any with GOESM_TEST_PARTS set,
 			// also runs with its modules divided between several entries.

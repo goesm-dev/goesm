@@ -83,10 +83,13 @@ func (r *reflectUses) callsValues() bool {
 }
 
 // typedPointers are the packages whose conversions of unsafe.Pointer, and
-// calls of reflect.NewAt, give back a pointer of the type it was made from:
-// openUnsafe does not take them to give a value another type.
+// calls of reflect.NewAt, give back a pointer of the type it was made from,
+// or only compare addresses (slices): openUnsafe does not take them to give
+// a value another type.
 var typedPointers = map[string]bool{
+	"slices":      true,
 	"sync/atomic": true,
+	"weak":        true,
 	"google.golang.org/protobuf/internal/impl":        true,
 	"google.golang.org/protobuf/internal/protolazy":   true,
 	"google.golang.org/protobuf/reflect/protoreflect": true,
@@ -589,7 +592,7 @@ func (p *Program) openReflected(flow *valueFlow) {
 	for _, f := range funcs {
 		for _, g := range funcs {
 			v, r := p.fieldVar(f), p.fieldVar(g)
-			if w.set[f] && v != nil && r != nil && v != r && !flow.open[v] &&
+			if w.set[f] && v != nil && r != nil && v != r && !flow.open[v] && !flow.in[v] &&
 				sigMatch(f.Type().Underlying().(*types.Signature), g.Type().Underlying().(*types.Signature)) {
 				flow.copies[v] = append(flow.copies[v], r)
 			}
@@ -746,6 +749,9 @@ func (p *Program) openUnsafe(flow *valueFlow) {
 		info := pkg.TypesInfo
 		for _, f := range pkg.Syntax {
 			ast.Inspect(f, func(n ast.Node) bool {
+				if d, ok := n.(ast.Decl); ok && deadDecl(d) {
+					return false
+				}
 				call, ok := n.(*ast.CallExpr)
 				if !ok || len(call.Args) != 1 {
 					return true
