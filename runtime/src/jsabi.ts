@@ -80,25 +80,24 @@ export let handed = 0;
 // of a slice, a map or a struct of, and sourceOf(t, o) is the value of type t
 // the object o was made of, if any. Code that passes o on to Go can so pass
 // what a Go call would, instead of converting o back: gosfc's bridge does for
-// what the template of a component passes to another component. The slice it
-// gives has no capacity beyond its length, so that appending to it does not
-// write to the array of another.
+// what the template of a component passes to another component.
 //
-// sourceType(o) is the type of the value o was made of, and moveSource gives
-// an object equal to from, or a copy of it, the source of from, if any.
+// sourceType(o) is the type of the value o was made of. moveSource gives an
+// object equal to from, or a copy of it, the source of from, if any, and
+// reports whether it had another.
 let remember: ((o: object, t: Type, v: any) => void) | null = null;
 export function keepSources(on: boolean): void { remember = on ? Source.set : null; }
 export function sourceType(o: object): Type | undefined { return Source.type(o); }
-export function moveSource(to: object, from: object): void {
-  const t = Source.type(from);
-  if (t || Source.type(to)) Source.set(to, t, t && Source.value(from));
+export function moveSource(to: object, from: object): boolean {
+  const t = Source.type(from), v = Source.value(from);
+  if (Source.type(to) === t && Source.value(to) === v) return false;
+  Source.set(to, t, v);
+  return true;
 }
 export function sourceOf(t: Type, o: object): any {
   const s = Source.type(o);
   // A pointer to a struct is the struct, of which a field takes a copy.
-  if (s === undefined || s !== t && !(s.kind === Kind.Pointer && s.elem === t)) return undefined;
-  const v = Source.value(o);
-  return v instanceof Slice ? new Slice(v.$array, v.$offset, v.$length, v.$length) : v;
+  return s !== undefined && (s === t || s.kind === Kind.Pointer && s.elem === t) ? Source.value(o) : undefined;
 }
 
 // Source adds the type and the value to an object as private fields, which
@@ -109,7 +108,7 @@ const Source = /* @__PURE__ */ (() => {
     #t: Type | undefined;
     #v: any;
     static type(o: any): Type | undefined { return #t in o ? o.#t : undefined; }
-    static value(o: any): any { return o.#v; }
+    static value(o: any): any { return #v in o ? o.#v : undefined; }
     static set(o: any, t: Type | undefined, v: any): void {
       if (!(#t in o)) new Source(o);
       o.#t = t;

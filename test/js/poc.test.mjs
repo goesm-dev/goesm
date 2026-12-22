@@ -424,14 +424,12 @@ test("JS calling ABI: the Go value an object was made of", async () => {
   assert.deepEqual(js, [{ x: 1, tags: ["b"] }]);
   assert.deepEqual(Reflect.ownKeys(js[0]), ["x", "tags"]);
   assert.equal(abi.sourceType(js), list);
-  assert.equal(abi.sourceOf(list, js).$array, points.$array);
+  assert.equal(abi.sourceOf(list, js), points);
   assert.equal(abi.sourceOf(point, js[0]), p);
   assert.equal(abi.sourceOf(rt.sliceOf(rt.tInt), js), undefined);
   assert.equal(abi.sourceOf(list, none), null);
   assert.equal(abi.sourceOf(byName, o), m);
-  // The slice has no room to append to that another slice may hold.
-  const tags = abi.sourceOf(rt.sliceOf(rt.tString), js[0].tags);
-  assert.deepEqual([tags.$array, tags.$offset, tags.$length, tags.$capacity], [p.Tags.$array, 1, 1, 1]);
+  assert.equal(abi.sourceOf(rt.sliceOf(rt.tString), js[0].tags), p.Tags);
   // A pointer is one to the same struct, and a struct of it a copy; a struct
   // is no pointer to itself.
   assert.equal(abi.sourceOf(rt.ptrTo(point), ptr), p);
@@ -444,9 +442,10 @@ test("JS calling ABI: the Go value an object was made of", async () => {
   for (const x of [{ ...js[0] }, new Proxy(js[0], {}), structuredClone(js[0]), doc]) assert.equal(abi.sourceOf(point, x), undefined);
   // An object that stands for another takes its source, also none.
   const spread = { ...js[0] };
-  abi.moveSource(spread, js[0]);
+  assert.equal(abi.moveSource(spread, js[0]), true);
   assert.equal(abi.sourceOf(point, spread), p);
-  abi.moveSource(spread, doc);
+  assert.equal(abi.moveSource(spread, js[0]), false);
+  assert.equal(abi.moveSource(spread, doc), true);
   assert.equal(abi.sourceOf(point, spread), undefined);
   assert.equal(abi.sourceType(spread), undefined);
 
