@@ -138,9 +138,11 @@ type module struct {
 }
 
 type importDecl struct {
-	text   string
-	spec   string
-	locals []string
+	text    string
+	literal string // the specifier as it is written
+	spec    string
+	locals  []string
+	js      bool // a //goesm:import module, not a package or the runtime
 }
 
 type export struct {
@@ -164,12 +166,12 @@ type stmt struct {
 	generic     bool     // declares a generic type, whose function sets one up for its arguments
 	uses        []string // names of the module and imports from elsewhere
 	members     []member // names of other packages
-	assigns     []string
+	assigns     []assignment
 	deps        []*stmt
 	with        *stmt // the statement standing for the ones that have to be in one part
 	together    []*stmt
 	fixed       bool // stays with the initialization of the package
-	reassigned  bool // a function assigns the variable it declares
+	reassigned  bool // code that may run later assigns the variable it declares
 	entries     set
 	part        *part
 }
@@ -179,6 +181,12 @@ type member struct {
 	tok         int // of the alias
 	alias, name string
 	to          *stmt
+}
+
+// assignment is an assignment to a variable of the module.
+type assignment struct {
+	name  string
+	later bool // not by the statement itself, but by a function or a block in it
 }
 
 // set is a set of entries, by index.

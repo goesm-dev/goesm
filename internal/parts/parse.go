@@ -154,40 +154,62 @@ func (m *module) pure(s *stmt) bool {
 		return true
 	}
 	i := s.init
+	if m.text(i) == "async" {
+		i++
+	}
+	if m.text(i) == "(" {
+		// (a, b) => ..., (): T => ...
+		if t := m.text(m.closing(i) + 1); t == "=>" || t == ":" {
+			return true
+		}
+	}
 	for t := m.text(i); t == "(" || t == "-"; t = m.text(i) {
 		i++
 	}
-	switch t := m.toks[i]; {
-	case t.kind == literal:
+	switch m.text(i) {
+	case "null", "undefined", "true", "false":
 		i++
-	case t.kind == ident:
-		switch m.text(i) {
-		case "null", "undefined", "true", "false":
-			i++
+	default:
+		if m.toks[i].kind != literal {
+			return false
 		}
+		i++
 	}
 	for m.text(i) == ")" {
 		i++
 	}
-	switch m.text(i) {
-	case ";":
-		return i > s.init
-	case "=>": // () => ...
-		return m.text(s.init) == "("
+	return m.text(i) == ";"
+}
+
+// closing returns the token closing the bracket at token i.
+func (m *module) closing(i int) int {
+	for depth := 0; i < len(m.toks); i++ {
+		if m.toks[i].kind != punct {
+			continue
+		}
+		switch m.text(i) {
+		case "(", "[", "{", "${":
+			depth++
+		case ")", "]", "}":
+			if depth--; depth == 0 {
+				return i
+			}
+		}
 	}
-	return false
+	return i
 }
 
 func (m *module) addImport(s *stmt) error {
-	d := &importDecl{text: m.src[s.start:s.end]}
 	i := s.last - 2
+	d := &importDecl{text: m.src[s.start:s.end], literal: m.text(i)}
 	if m.toks[i].kind != literal || i > s.first+1 && m.text(i-1) != "from" {
 		return fmt.Errorf("unexpected import")
 	}
 	var err error
-	if d.spec, err = strconv.Unquote(m.text(i)); err != nil {
-		return fmt.Errorf("import of %s: %v", m.text(i), err)
+	if d.spec, err = strconv.Unquote(d.literal); err != nil {
+		return fmt.Errorf("import of %s: %v", d.literal, err)
 	}
+	d.js = !strings.HasPrefix(d.spec, "./") && !strings.HasPrefix(d.spec, "../")
 	for j := s.first + 1; j < i-1; j++ {
 		// The names before "," and "}" and the last one: a, {b as c}, * as d.
 		if n := m.text(j + 1); m.isIdent(j) && (n == "," || n == "}" || j+1 == i-1) {
@@ -197,11 +219,6 @@ func (m *module) addImport(s *stmt) error {
 	}
 	m.imports = append(m.imports, d)
 	return nil
-}
-
-// fromRuntime reports whether d imports a module of the runtime.
-func (d *importDecl) fromRuntime() bool {
-	return strings.HasSuffix(path.Dir(d.spec), "@goesm/runtime")
 }
 
 func (m *module) addExports(s *stmt) error {
@@ -234,8 +251,8 @@ func (m *module) addExports(s *stmt) error {
 // link finds what the statements of m mention, in m and in other modules.
 func (p *program) link(m *module) error {
 	for _, d := range m.imports {
-		if !strings.HasPrefix(d.spec, "./") && !strings.HasPrefix(d.spec, "../") {
-			continue // from JavaScript
+		if d.js {
+			continue
 		}
 		file := path.Join(path.Dir(lower.ModuleFile(m.Path)), d.spec)
 		if file == lower.ProgramFile {
@@ -275,13 +292,15 @@ func (p *program) link(m *module) error {
 			s.members[i].to = to
 			s.deps = append(s.deps, to)
 		}
-		for _, n := range s.assigns {
-			v := m.names[n]
-			if v == nil || v == s || n == "$ir" {
+		for _, a := range s.assigns {
+			v := m.names[a.name]
+			if a.name == "$ir" {
 				continue
 			}
-			v.reassigned = v.reassigned || s.kind == "function" || s.kind == "class"
-			union(v, s)
+			v.reassigned = v.reassigned || a.later
+			if v != s {
+				union(v, s)
+			}
 		}
 	}
 	return nil
@@ -310,8 +329,8 @@ func (s *stmt) root() *stmt {
 	return s
 }
 
-// assignment are the operators that assign to what is before them.
-var assignment = map[string]bool{
+// assignOps are the operators that assign to what is before them.
+var assignOps = map[string]bool{
 	"=": true, "+=": true, "-=": true, "*=": true, "/=": true, "%=": true, "**=": true, "<<=": true, ">>=": true, ">>>=": true,
 	"&=": true, "|=": true, "^=": true, "&&=": true, "||=": true, "??=": true, "++": true, "--": true,
 }
@@ -330,14 +349,12 @@ var memberStart = map[string]bool{
 // packages and package-level declarations (pkgEmitter.reserved).
 func (m *module) scanUses(s *stmt) {
 	seen := map[string]bool{}
-	assigned := map[string]bool{}
+	var open []int
 	assign := func(n string) {
-		if v := m.names[n]; v != nil && v.kind == "let" && !assigned[n] {
-			assigned[n] = true
-			s.assigns = append(s.assigns, n)
+		if v := m.names[n]; v != nil && v.kind == "let" {
+			s.assigns = append(s.assigns, assignment{n, s.name != "" || len(open) > 0})
 		}
 	}
-	var open []int
 	for i := s.first; i < s.last; i++ {
 		if m.toks[i].kind == punct {
 			switch m.text(i) {
@@ -349,9 +366,13 @@ func (m *module) scanUses(s *stmt) {
 				if m.text(i) == ")" || m.text(i+1) != "=" {
 					break
 				}
-				// [a, b] = f()
-				for j := from; j < i; j++ {
-					if m.isIdent(j) && m.text(j-1) != "." {
+				// [a, b.x] = f()
+				for j := from + 1; j < i; j++ {
+					switch m.text(j) {
+					case "(", "[", "{":
+						j = m.closing(j)
+					}
+					if n := m.text(j + 1); m.isIdent(j) && m.text(j-1) != "." && (n == "," || n == "]") {
 						assign(m.text(j))
 					}
 				}
@@ -380,7 +401,7 @@ func (m *module) scanUses(s *stmt) {
 		if s.kind == "class" && len(open) == 1 && memberStart[prev] {
 			continue
 		}
-		if assignment[next] || prev == "++" || prev == "--" || prev == "(" && (next == "of" || next == "in") {
+		if assignOps[next] || prev == "++" || prev == "--" || prev == "(" && (next == "of" || next == "in") {
 			assign(n)
 		}
 		if !seen[n] {
@@ -411,11 +432,19 @@ func (m *module) movable(s *stmt) bool {
 	if s.init == 0 || s.defines || s.generic || !strings.Contains(m.src[m.toks[s.init-1].end:m.toks[s.init].start], "@__PURE__") {
 		return true // a literal, or a function that is not called
 	}
+	if s.name == "$jsm" {
+		return true // the methods JavaScript calls, which its users need before that
+	}
 	var calls []string // for each open bracket, the function whose arguments are in it
 	for i := s.init; i < s.last; i++ {
 		switch t := m.toks[i]; t.kind {
 		case punct:
 			switch m.text(i) {
+			case "=>":
+				// Only the outermost function runs here: (() => ...)()
+				if i > s.init+3 {
+					i = m.functionEnd(i+1) - 1
+				}
 			case "(":
 				f, ok := m.callee(i)
 				if !ok && i != s.last-3 { // the last one calls the function around it all
@@ -428,27 +457,28 @@ func (m *module) movable(s *stmt) bool {
 				calls = calls[:len(calls)-1]
 			}
 		case ident:
-			n, prev, next := m.text(i), m.text(i-1), m.text(i+1)
+			n, prev := m.text(i), m.text(i-1)
 			if prev == "." || prev == "?." {
 				continue
 			}
 			if n == "await" || n == "$natives" {
 				return false
 			}
-			to := m.names[n]
+			to, first := m.names[n], i
 			if m.aliases[n] != "" {
 				k := slices.IndexFunc(s.members, func(x member) bool { return x.tok == i })
 				if k < 0 {
 					continue
 				}
-				to, next = s.members[k].to, m.text(i+3)
+				to = s.members[k].to
+				i += 2
 			}
 			if to == nil || to.kind != "let" {
 				continue
 			}
 			// The variable itself, which nothing assigns again, is the
 			// value: what it holds may change.
-			if to.reassigned || next == "." || next == "?." || next == "[" || next == "(" {
+			if to.reassigned || m.opened(first, i) {
 				return false
 			}
 			for _, f := range calls {
@@ -459,6 +489,44 @@ func (m *module) movable(s *stmt) bool {
 		}
 	}
 	return true
+}
+
+// functionEnd returns the token after the body of an arrow function that
+// starts at token i.
+func (m *module) functionEnd(i int) int {
+	if m.text(i) == "{" {
+		return m.closing(i) + 1
+	}
+	for ; i < len(m.toks); i++ {
+		switch m.text(i) {
+		case "(", "[", "{", "${":
+			i = m.closing(i)
+		case ")", "]", "}", ",", ";":
+			return i
+		}
+	}
+	return i
+}
+
+// opened reports whether an expression looks into the value of the operand
+// from token i to token j, a call, an element or a member of it: x.y,
+// x![0], (x as any).y.
+func (m *module) opened(i, j int) bool {
+	for {
+		for j++; m.text(j) == "!"; j++ {
+		}
+		if m.text(j) == "as" {
+			j = m.functionEnd(j)
+		}
+		switch m.text(j) {
+		case ".", "?.", "[", "(":
+			return true
+		}
+		if m.text(i-1) != "(" || m.text(j) != ")" || m.isIdent(i-2) || m.text(i-2) == ">" {
+			return false
+		}
+		i--
+	}
 }
 
 // callee returns the function that the "(" at token i calls if it is one of
@@ -508,7 +576,7 @@ func (m *module) callee(i int) (string, bool) {
 	case "new":
 		return "", true
 	}
-	if f == "return" || strings.HasSuffix(f, "$type") {
+	if f == "return" || f == "async" || strings.HasSuffix(f, "$type") {
 		return "", true
 	}
 	if to := m.names[f]; to != nil {

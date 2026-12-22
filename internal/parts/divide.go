@@ -31,7 +31,8 @@ func (p *program) findEvaluated() {
 			return
 		}
 		state[m] = visiting
-		m.evals = m.program != nil || slices.ContainsFunc(m.stmts, func(s *stmt) bool { return s.fixed })
+		m.evals = m.program != nil || slices.ContainsFunc(m.stmts, func(s *stmt) bool { return s.fixed }) ||
+			slices.ContainsFunc(m.imports, func(d *importDecl) bool { return d.js })
 		var bare []string
 		for _, b := range m.bare {
 			visit(p.mods[b])
@@ -318,10 +319,13 @@ func (p *program) writePart(pt *part, sm *sourcemap.Builder, lines []int) (*lowe
 		line = m.copyStmt(s, edits, &body, line, sm, lines, out)
 	}
 
+	isUsed := func(d *importDecl) bool {
+		return slices.ContainsFunc(d.locals, func(l string) bool { return used[l] })
+	}
 	var b strings.Builder
 	b.WriteString(m.head)
 	for _, d := range m.imports {
-		if len(d.locals) > 0 && strings.HasPrefix(d.locals[0], "$") && slices.ContainsFunc(d.locals, func(l string) bool { return used[l] }) && d.fromRuntime() {
+		if !d.js && isUsed(d) {
 			b.WriteString(d.text)
 		}
 	}
@@ -345,8 +349,13 @@ func (p *program) writePart(pt *part, sm *sourcemap.Builder, lines []int) (*lowe
 		b.WriteString(importLine("* as "+aliases[o], m.Path, o.path))
 	}
 	for _, d := range m.imports {
-		if !d.fromRuntime() && slices.ContainsFunc(d.locals, func(l string) bool { return used[l] }) {
+		switch {
+		case !d.js:
+		case isUsed(d):
 			b.WriteString(d.text)
+		case pt.first:
+			// What uses its exports is in other parts.
+			b.WriteString("import " + d.literal + ";\n")
 		}
 	}
 	for _, o := range m.parts {

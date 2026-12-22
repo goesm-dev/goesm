@@ -76,7 +76,7 @@ type Module struct {
 	// file (goesm emit-ts -dts); "" for other packages.
 	DTS string
 	// Files are the JS and TS files the module imports for //goesm:import
-	// directives, by absolute path (see JSImportSpecifier).
+	// directives, by absolute path (see RelocateJSImports).
 	Files []string
 	// After is the package the module imports only to be initialized after
 	// it (InitAfter), or "".
