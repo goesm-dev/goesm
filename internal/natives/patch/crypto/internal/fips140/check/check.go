@@ -6,8 +6,13 @@
 // from, so the module cannot be verified and FIPS 140 mode cannot be enabled.
 package check
 
+// requested reports whether the GODEBUG environment variable asks for FIPS
+// 140 mode. The runtime reads it (natives.ts), as fips140.Enabled would keep
+// internal/godebug in every program that imports a package of crypto.
+func requested() bool
+
 func init() {
-	if fips140.Enabled {
+	if requested() {
 		panic("fips140: goesm cannot verify the FIPS 140 module")
 	}
 }

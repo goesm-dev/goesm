@@ -182,7 +182,7 @@ func (p *Program) privateValue(info *types.Info, e ast.Expr) bool {
 }
 
 // writesNothing reports whether fn writes no memory but what it allocates
-// and its local variables.
+// and its local variables, and calls no function value it is passed.
 func (p *Program) writesNothing(fn *types.Func) bool {
 	s := &p.shareArgs
 	if f, ok := s.free[fn]; ok {
@@ -192,7 +192,7 @@ func (p *Program) writesNothing(fn *types.Func) bool {
 	free := false
 	if n != nil {
 		p.eff.solve(n)
-		free = !n.sum.impure && len(n.sum.writes) == 0 && len(n.sum.globals) == 0
+		free = !n.sum.impure && len(n.sum.writes) == 0 && len(n.sum.globals) == 0 && len(n.sum.calls) == 0
 	}
 	s.free[fn] = free
 	return free

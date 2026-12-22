@@ -18,6 +18,9 @@ func TestJSImport(t *testing.T) {
 		t.Fatal(err)
 	}
 	bundle := buildPkg(t, dir, "./main")
+	if js, err := os.ReadFile(bundle); err != nil || strings.Contains(string(js), "in a module nothing uses") {
+		t.Errorf("the bundle has a module that only an unused variable imports (%v)", err)
+	}
 	runtimes := []string{"node"}
 	if hasBun(t) {
 		runtimes = append(runtimes, "bun")
