@@ -254,6 +254,43 @@ func Parser() func(string) (int, error) {
 
 func Grouper() func([]string) map[int][]string { return Lengths }
 
+// Func returns functions of several shapes inside an `any`.
+func Func(name string) any {
+	switch name {
+	case "none":
+		return func() { calls++ }
+	case "calls":
+		return func() int { return calls }
+	case "same":
+		return func(f func()) bool { f(); return calls > 0 }
+	case "two":
+		return func(a, b string) (string, int) { return b + a, len(a) }
+	case "sum":
+		return func(first int, rest ...int) int {
+			for _, n := range rest {
+				first += n
+			}
+			return first
+		}
+	case "check":
+		return func(ok bool) error {
+			if ok {
+				return nil
+			}
+			return ErrEmpty
+		}
+	case "parse":
+		return func(s string, base int) (int64, error) { return strconv.ParseInt(s, base, 64) }
+	case "later":
+		return func(s string) (string, int) { return Later(s), len(s) }
+	case "fail":
+		return func() { panic("だめ") }
+	}
+	return nil
+}
+
+var calls int
+
 // Greeter is an interface JavaScript passes a handle as, though Go never
 // converts the handle's type to it.
 type Greeter interface{ Greet() string }
