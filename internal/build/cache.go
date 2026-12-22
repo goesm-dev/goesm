@@ -7,7 +7,6 @@ import (
 	"encoding/hex"
 	"fmt"
 	"go/ast"
-	"go/token"
 	"go/types"
 	"io"
 	"os"
@@ -20,6 +19,7 @@ import (
 
 	"golang.org/x/tools/go/packages"
 
+	"github.com/goesm-dev/goesm/internal/loader"
 	"github.com/goesm-dev/goesm/internal/lower"
 	"github.com/goesm-dev/goesm/internal/natives"
 )
@@ -51,7 +51,7 @@ type modCache struct {
 }
 
 // cacheVersion changes when the format of the entries or of the keys does.
-const cacheVersion = "goesm module cache 1"
+const cacheVersion = "goesm module cache 2"
 
 // lowerEnv are the environment variables that change the lowering.
 var lowerEnv = []string{"GOESM_SPLIT64"}
@@ -191,12 +191,17 @@ var executableID = sync.OnceValues(func() (string, error) {
 // lowerCached is lp.LowerAll with the module cache: the modules whose key is
 // in the cache are taken from it, the others are lowered and stored. It
 // also returns the number of modules taken from the cache.
-func lowerCached(c *modCache, lp *lower.Program, std map[*packages.Package]bool, overlay map[string][]byte, opts lower.Options) (mods []*lower.Module, cached int) {
-	keys, ok := moduleKeys(lp, std, overlay, opts)
+func lowerCached(c *modCache, lp *lower.Program, prog *loader.Program, overlay map[string][]byte, opts lower.Options) (mods []*lower.Module, cached int) {
+	keys, files, ok := moduleKeys(lp, prog, overlay, opts)
 	if !ok {
 		return lp.LowerAll(opts), 0
 	}
 	defer c.trim()
+	return lowerKeyed(c, lp, prog, overlay, opts, keys, files)
+}
+
+// lowerKeyed is lowerCached for the keys and files of moduleKeys.
+func lowerKeyed(c *modCache, lp *lower.Program, prog *loader.Program, overlay map[string][]byte, opts lower.Options, keys, files map[*packages.Package][32]byte) (mods []*lower.Module, cached int) {
 	for _, pkg := range lp.Pkgs {
 		key, ok := keys[pkg]
 		if ok {
@@ -215,33 +220,41 @@ func lowerCached(c *modCache, lp *lower.Program, std map[*packages.Package]bool,
 		}
 		mods = append(mods, m)
 		if ok && len(lp.Diags) == diags {
-			c.put(key, &cacheEntry{Module: *m, Warns: lp.Warns[warns:]})
+			// The lowering reads files after the key was made: embedded ones
+			// and the sources of the source map.
+			if now, ok := hashFiles(prog, pkg, overlay); ok && now == files[pkg] {
+				c.put(key, &cacheEntry{Module: *m, Warns: lp.Warns[warns:]})
+			}
 		}
 	}
 	return mods, cached
 }
 
 // moduleKeys returns the cache key of every package's module (see
-// modCache). A package missing from keys is not cached; ok is false if no
-// package may be.
-func moduleKeys(lp *lower.Program, std map[*packages.Package]bool, overlay map[string][]byte, opts lower.Options) (keys map[*packages.Package][32]byte, ok bool) {
+// modCache) and the hashFiles of its files. A package missing from keys is
+// not cached; ok is false if no package may be.
+func moduleKeys(lp *lower.Program, prog *loader.Program, overlay map[string][]byte, opts lower.Options) (keys, files map[*packages.Package][32]byte, ok bool) {
 	exe, err := executableID()
 	if err != nil {
-		return nil, false
+		return nil, nil, false
 	}
 	facts, ok := lp.Facts()
 	if !ok {
-		return nil, false
+		return nil, nil, false
 	}
+	files = map[*packages.Package][32]byte{}
 	// own is the part of the key a package contributes to its own key and
 	// to its importers': import path, files and facts.
 	own := map[*packages.Package][]byte{}
 	for _, pkg := range lp.Pkgs {
 		h := sha256.New()
 		fmt.Fprintf(h, "package %s\n", pkg.PkgPath)
-		if !hashFiles(h, lp.Fset, std[pkg], pkg, overlay) {
+		sum, ok := hashFiles(prog, pkg, overlay)
+		if !ok {
 			continue
 		}
+		files[pkg] = sum
+		h.Write(sum[:])
 		f := facts[pkg]
 		h.Write(f[:])
 		own[pkg] = h.Sum(nil)
@@ -304,17 +317,18 @@ func moduleKeys(lp *lower.Program, std map[*packages.Package]bool, overlay map[s
 		h.Sum(k[:0])
 		keys[pkg] = k
 	}
-	return keys, true
+	return keys, files, true
 }
 
-// hashFiles writes what the lowering of pkg reads from files: the files as
-// the loader parsed them (name, Go version and content; the content of the
-// natives replacements and patches is part of the executable), the files
-// whose content the source maps include (the files, their //line targets
-// and the natives files, read from disk as the lowering does) and the files
-// that //go:embed directives embed. It reports false if a file the module
-// depends on cannot be read.
-func hashFiles(h io.Writer, fset *token.FileSet, std bool, pkg *packages.Package, overlay map[string][]byte) bool {
+// hashFiles hashes what the lowering of pkg reads from files: the files as
+// the loader parsed them (name, Go version and content: the file on disk may
+// have changed since; the content of the natives replacements and patches is
+// part of the executable), the files whose content the source maps include
+// (the files, their //line targets and the natives files, read from disk as
+// the lowering does) and the files that //go:embed directives embed. It
+// reports false if a file the module depends on cannot be read.
+func hashFiles(prog *loader.Program, pkg *packages.Package, overlay map[string][]byte) (hash [32]byte, ok bool) {
+	fset := prog.Fset
 	sum := func(data []byte, err error) string {
 		if err != nil {
 			return "-"
@@ -323,7 +337,7 @@ func hashFiles(h io.Writer, fset *token.FileSet, std bool, pkg *packages.Package
 		return hex.EncodeToString(s[:])
 	}
 	var lines []string
-	if r, ok := natives.Replacement(pkg.PkgPath); ok && std {
+	if r, ok := natives.Replacement(pkg.PkgPath); ok && prog.Std[pkg] {
 		// The files of a replaced package are parsed as the replacement
 		// and empty files, in whichever order go/packages parses them.
 		data, err := os.ReadFile(r.Name)
@@ -336,10 +350,11 @@ func hashFiles(h io.Writer, fset *token.FileSet, std bool, pkg *packages.Package
 			if data, ok := overlay[name]; ok {
 				parsed = sum(data, nil)
 			} else if filepath.IsAbs(name) {
-				if err != nil {
-					return false
+				s, ok := prog.Sums[name]
+				if !ok || err != nil {
+					return hash, false
 				}
-				parsed = sum(disk, nil)
+				parsed = hex.EncodeToString(s[:])
 			}
 			lines = append(lines, fmt.Sprintf("file %q %s %s %s", name, pkg.TypesInfo.FileVersions[f], parsed, sum(disk, err)))
 			sources := map[string]bool{}
@@ -358,21 +373,18 @@ func hashFiles(h io.Writer, fset *token.FileSet, std bool, pkg *packages.Package
 		}
 		embedded, err := lower.EmbeddedFiles(fset, pkg)
 		if err != nil {
-			return false
+			return hash, false
 		}
 		for _, n := range embedded {
 			data, err := os.ReadFile(n)
 			if err != nil {
-				return false
+				return hash, false
 			}
 			lines = append(lines, fmt.Sprintf("embed %q %s", n, sum(data, nil)))
 		}
 	}
 	sort.Strings(lines)
-	for _, l := range lines {
-		fmt.Fprintln(h, l)
-	}
-	return true
+	return sha256.Sum256([]byte(strings.Join(lines, "\n"))), true
 }
 
 // lineTargets returns the file names of the //line and /*line*/ directives
