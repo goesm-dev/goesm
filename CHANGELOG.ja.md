@@ -57,6 +57,7 @@ v0.0.1-beta.9 以降に `main` に入った変更です。差分は [v0.0.1-beta
 
 ### 修正
 
+- ビルドの実行中に編集されたファイルについて、モジュールキャッシュが誤った module を残さないようになりました。goesm はファイルを parse したあと、キャッシュのキーを作るためにもう一度ファイルを読んでいたので、古い内容の module が新しい内容のキーで保存されていました。エディターが続けて 2 回保存すると、開発サーバーは、再起動しても、次にファイルが変わるまで 1 回目の保存の内容を表示し続けました。キーは parse した内容から作るようになり、そのあとで lowering が読むファイル (埋め込むファイルと source map の元のファイル) がキーのときと同じ場合にだけ、module を保存します。
 - 別の関数型への変換を通して呼ぶ関数リテラル (`handler(func(n int) string { ... })(1)`) と、直接 range する関数リテラル (`for x := range func(yield func(int) bool) { ... }`) をビルドできるようになりました。goesm が生成するアロー関数を括弧で囲んでいなかったため、esbuild がその module を拒否していました。
 - `type anything interface{}` のような名前付きの空インターフェース型への `json.Unmarshal` は、Go と同じく `map[string]interface{}` と `[]interface{}` の値を入れます。これまでランタイムの復号器は、名前付きの型のマップとスライスを作っていました。
 - 各 package が別の module になる場合 (`goesm build -split`、`goesm emit-ts`、その module を読み込む開発サーバー) も、package を 1 つずつ初期化するようになりました。初期化がブロックする package は module の top level で await し、JavaScript はその間にそれを import しない module の評価を進めていました。そのため、最初の package が待っている間に別の package の初期化が実行され、作りかけの状態を読むことがありました。最初の package が保持する mutex を見つけることもありました。Go では package の初期化中にほかの処理は動かないため、goesm はその mutex を待たないものに lower しています ("goesm did not lower this Lock to one that waits")。各 module は、評価の順でそれより前にある、初期化がブロックし得る最後の package も import するようになりました (`testdata/programs/splitinit`)。
