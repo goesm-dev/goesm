@@ -39,28 +39,42 @@ func (pe *pkgEmitter) emitNamedType(tn *types.TypeName) {
 	}
 
 	if !generic {
-		// The underlying type and the methods are set up by $rt.flushTypes
-		// (in phase2), through a pure expression, so that bundlers drop the
-		// type with all its methods if nothing refers to it.
+		// The underlying type and the methods are set up when something
+		// looks into the type ($rt.defined), through a pure expression, so
+		// that bundlers drop the type with all its methods if nothing refers
+		// to it.
+		tp := tpScope{lazy: true}
 		var under string
 		if isStruct {
-			under = pe.structDesc(st, name, tpScope{})
+			under = pe.structDesc(st, name, tp)
 		} else {
-			under = pe.typeDesc(named.Underlying(), tpScope{})
+			under = pe.typeDesc(named.Underlying(), tp)
 		}
 		w := pe.phase1
-		pkgName := ""
+		w.ln("%sconst %s$type: $rt.Type = /* @__PURE__ */ $rt.defined(%s, %s, () => %s,", pe.tab.mark(tn.Pos()), name, pkgPath, jsString(tn.Name()), under)
+		args := []string{"undefined", ctor, "undefined", "undefined", "undefined"}
 		if n := pe.pkg.Types.Name(); n != path.Base(goPkgPath(pe.pkg.Types)) {
-			pkgName = ", " + jsString(n)
+			args[0] = jsString(n)
 		}
-		w.ln("%sconst %s$type: $rt.Type = /* @__PURE__ */ $rt.defined(%s, %s, () => {", pe.tab.mark(tn.Pos()), name, pkgPath, jsString(tn.Name()))
-		w.indent++
-		w.ln("$rt.setUnderlying(%s$type, %s, %s);", name, under, ctor)
-		pe.methodTables(w, name+"$type", named, tpScope{})
-		pe.emitBoxes(w, name, named)
-		w.indent--
-		w.ln("}%s);", pkgName)
-		pe.definesTypes = true
+		pe.methodTables(named, tp, func(ptr bool, entries []string) {
+			i := 2
+			if ptr {
+				i = 3
+			}
+			if len(entries) == 0 {
+				args[i] = "() => ({})"
+			} else {
+				args[i] = "() => ({\n    " + strings.Join(entries, ",\n    ") + ",\n  })"
+			}
+		})
+		box, ptrBox := pe.emitBoxes(name, named)
+		if keys := pe.calledKeys(named); keys != "" || box != "undefined" || ptrBox != "undefined" {
+			args[4] = "/* @__PURE__ */ $rt.boxed(" + optionalArgs(jsString(keys), box, ptrBox) + ")"
+		}
+		if a := optionalArgs(args...); a != "" {
+			w.ln("  %s", a)
+		}
+		w.ln(");")
 		return
 	}
 
@@ -94,40 +108,80 @@ func (pe *pkgEmitter) emitNamedType(tn *types.TypeName) {
 		under = pe.typeDesc(named.Underlying(), tp)
 	}
 	w.ln("$rt.setUnderlying(t, %s, %s);", under, ctor)
-	pe.methodTables(w, "t", named, tp)
+	pe.methodTables(named, tp, func(ptr bool, entries []string) {
+		target := "t"
+		if ptr {
+			target = "$rt.ptrTo(t)"
+		}
+		if len(entries) == 0 {
+			w.ln("$rt.addMethods(%s, {});", target)
+			return
+		}
+		w.ln("$rt.addMethods(%s, {", target)
+		w.indent++
+		for _, e := range entries {
+			w.ln("%s,", e)
+		}
+		w.indent--
+		w.ln("});")
+	})
 	w.indent--
 	w.ln("}%s);", genericExtra)
 }
 
-// methodTables registers the method sets of T and *T on the descriptor.
-func (pe *pkgEmitter) methodTables(w *writer, desc string, named *types.Named, tp tpScope) {
+// optionalArgs lists args without those at the end that are undefined.
+func optionalArgs(args ...string) string {
+	for len(args) > 0 && args[len(args)-1] == "undefined" {
+		args = args[:len(args)-1]
+	}
+	return strings.Join(args, ", ")
+}
+
+// methodTables calls table with the methodEntries of named and of *named,
+// for those of the two that have methods: without entries, the type still
+// has methods ($rt.hasMethods).
+func (pe *pkgEmitter) methodTables(named *types.Named, tp tpScope, table func(ptr bool, entries []string)) {
 	if isIface(named) {
 		return
 	}
 	for _, ptr := range []bool{false, true} {
 		var T types.Type = named
-		target := desc
 		if ptr {
 			T = types.NewPointer(named)
-			target = "$rt.ptrTo(" + desc + ")"
+		}
+		if types.NewMethodSet(T).Len() == 0 {
+			continue
 		}
 		var entries []string
 		if pe.prog.StoredType(T) {
 			entries = pe.methodEntries(T, named, tp)
 		}
-		if len(entries) > 0 {
-			w.ln("$rt.addMethods(%s, {", target)
-			w.indent++
-			for _, e := range entries {
-				w.ln("%s,", e)
+		table(ptr, entries)
+	}
+}
+
+// calledKeys returns the keys of the methods in the tables of named and
+// *named that may be called through interfaces, separated by spaces.
+func (pe *pkgEmitter) calledKeys(named *types.Named) string {
+	var keys []string
+	seen := map[string]bool{}
+	for _, T := range []types.Type{named, types.NewPointer(named)} {
+		if isIface(named) || !pe.prog.StoredType(T) {
+			continue
+		}
+		ms := types.NewMethodSet(T)
+		for i := 0; i < ms.Len(); i++ {
+			fn := ms.At(i).Obj().(*types.Func)
+			if fn.Signature().TypeParams().Len() > 0 || !pe.prog.DynMethod(fn) || !pe.prog.CalledMethod(fn) {
+				continue
 			}
-			w.indent--
-			w.ln("});")
-		} else if types.NewMethodSet(T).Len() > 0 {
-			// The type still has methods ($rt.hasMethods).
-			w.ln("$rt.addMethods(%s, {});", target)
+			if k := methodKey(fn); !seen[k] {
+				seen[k] = true
+				keys = append(keys, k)
+			}
 		}
 	}
+	return strings.Join(keys, " ")
 }
 
 // methodEntries returns the addMethods entries for the method set of T.
@@ -157,7 +211,7 @@ func (pe *pkgEmitter) methodEntries(T types.Type, named *types.Named, tp tpScope
 		if pe.prog.CalledMethod(fn) {
 			impl = pe.methodEntry(T, sel, tp)
 		}
-		entries = append(entries, fmt.Sprintf("%s: [%s, %s]", jsString(methodKey(fn)), impl, pe.typeDesc(sig, mtp)))
+		entries = append(entries, fmt.Sprintf("%s: [%s, %s]", jsString(methodKey(fn)), impl, pe.sigDesc(sig, mtp)))
 	}
 	return entries
 }
@@ -414,7 +468,7 @@ func (pe *pkgEmitter) emitStructClass(name string, s *types.Struct, named *types
 	w.ln("}")
 	if named != nil && !generic {
 		if b := pe.boxOf(named); b != nil && b.flat {
-			// The flat box (box.go): $rt.setBox makes it a subclass of the
+			// The flat box (box.go): $rt.defined makes it a subclass of the
 			// struct class, with t and v on its prototype.
 			w.ln("class %s {", b.name)
 			w.indent++
