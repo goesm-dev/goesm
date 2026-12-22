@@ -9,6 +9,7 @@ import (
 	"math/big"
 	"math/bits"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -273,9 +274,9 @@ func (fe *funcEmitter) pairAssign2(s *ast.AssignStmt, m string) bool {
 	h1, l1 := g.result("$rt.pair" + name + "(" + strings.Join(args, ", ") + ")")
 	var h2, l2 string
 	if !isBlank(s.Lhs[1]) {
-		h2, l2 = g.temp("$rt.hi2()"), g.temp("$rt.lo2()")
+		h2, l2 = g.pure("$rt.hi2()"), g.pure("$rt.lo2()")
 	}
-	fe.w.ln("%s%s;", m, strings.Join(g.pre, ", "))
+	fe.w.ln("%s%s;", m, g.flush(h1, l1, h2, l2))
 	for i, l := range s.Lhs {
 		if isBlank(l) {
 			continue
@@ -320,8 +321,8 @@ func (fe *funcEmitter) splitParallel(s *ast.AssignStmt, m string) bool {
 			hi, lo := g.value(s.Rhs[i], v.Type())
 			// The value is computed before any target is assigned.
 			hi, lo = g.held(hi), g.held(lo)
-			if len(g.pre) > 0 {
-				fe.w.ln("%s%s;", m, strings.Join(g.pre, ", "))
+			if pre := g.flush(hi, lo); pre != "" {
+				fe.w.ln("%s%s;", m, pre)
 			}
 			vals[i] = value{hi: hi, lo: lo}
 			continue
@@ -348,13 +349,40 @@ func (fe *funcEmitter) splitSet(m string, v *types.Var, hi, lo string, g *pairGe
 	}
 	vh, vl := fe.splitNames(v)
 	if define {
-		if len(g.pre) > 0 {
-			fe.w.ln("%s%s;", m, strings.Join(g.pre, ", "))
+		// Declare the halves in place of the temporaries assigned last.
+		var decls []string
+		g.prune(hi, lo)
+		for n := len(g.pre) - 1; n >= 0; n-- {
+			t, to := g.pre[n], vh
+			if t.name == lo {
+				to = vl
+			} else if t.name != hi {
+				break
+			}
+			hi, lo = replaceIdent(hi, t.name, to), replaceIdent(lo, t.name, to)
+			for i, d := range decls {
+				decls[i] = replaceIdent(d, t.name, to)
+			}
+			decls = append([]string{to + ": number = " + t.val}, decls...)
+			g.drop(t.name)
+			g.pre = g.pre[:n]
+		}
+		if hi != vh {
+			decls = append(decls, vh+": number = "+hi)
+		}
+		if lo != vl {
+			decls = append(decls, vl+": number = "+lo)
+		}
+		decl := strings.Join(decls, ", ")
+		if pre := g.flush(decl); pre != "" {
+			fe.w.ln("%s%s;", m, pre)
 			m = ""
 		}
-		fe.w.ln("%slet %s: number = %s, %s: number = %s;", m, vh, hi, vl, lo)
+		fe.w.ln("%slet %s;", m, decl)
 		return
 	}
+	hi, lo = g.forward(vl, hi, lo)
+	lo, hi = g.forward(vh, lo, hi)
 	var sets []string
 	switch {
 	case lo == vl && hi == vh: // x ^= 0
@@ -368,14 +396,13 @@ func (fe *funcEmitter) splitSet(m string, v *types.Var, hi, lo string, g *pairGe
 	case !mentions(lo, vh):
 		sets = []string{vh + " = " + hi, vl + " = " + lo}
 	default:
-		t := g.temp(lo)
+		t := g.pure(lo)
 		sets = []string{vh + " = " + hi, vl + " = " + t}
 	}
-	if all := append(g.pre, sets...); len(all) > 0 {
-		fe.w.ln("%s%s;", m, strings.Join(all, ", "))
-	} else {
-		fe.w.ln("%s;", m) // an empty statement keeps the source position
+	if pre := g.flush(append(sets, vh, vl)...); pre != "" {
+		sets = append([]string{pre}, sets...)
 	}
+	fe.w.ln("%s%s;", m, strings.Join(sets, ", ")) // if empty, for the source position
 }
 
 // pairExpr lowers e, an expression that pairFlow chose to compute on
@@ -397,7 +424,7 @@ func (fe *funcEmitter) pairExpr(e ast.Expr) string {
 	return wrapPre2(g, fe.materialize(hi, lo, fe.info.TypeOf(e)))
 }
 
-func wrapPre2(g *pairGen, s string) string { return wrapPre(strings.Join(g.pre, ", "), s) }
+func wrapPre2(g *pairGen, s string) string { return wrapPre(g.flush(s), s) }
 
 // pairNumber lowers T(x) for an x computed on halves and a T whose values
 // are JS numbers.
@@ -440,30 +467,166 @@ func (fe *funcEmitter) pairNumber(x ast.Expr, to types.Type) (string, bool) {
 // comma expressions in pre, which must run before the halves are read.
 type pairGen struct {
 	fe  *funcEmitter
-	pre []string
+	pre []pairTemp
 }
 
+type pairTemp struct {
+	name, val string
+	pure      bool // evaluating val has no effect
+}
+
+// temp returns a temporary holding s, the value of an expression of the
+// program.
 func (g *pairGen) temp(s string) string {
 	t := g.fe.declareName("$p")
 	g.fe.temps = append(g.fe.temps, t)
-	g.pre = append(g.pre, t+" = "+s)
+	g.pre = append(g.pre, pairTemp{name: t, val: s})
 	return t
 }
 
-// simple returns s, or a temporary holding it, so that it can be repeated.
+// pure returns a temporary holding s, computed from halves.
+func (g *pairGen) pure(s string) string {
+	t := g.temp(s)
+	g.pre[len(g.pre)-1].pure = true
+	return t
+}
+
+// simple returns s, a half, or a temporary holding it, so that it can be
+// repeated.
 func (g *pairGen) simple(s string) string {
+	if jsIdent.MatchString(s) || intLiteral(s) {
+		return s
+	}
+	return g.pure(s)
+}
+
+// held is a literal or temporary with the value the half s has now.
+func (g *pairGen) held(s string) string {
+	if intLiteral(s) {
+		return s
+	}
+	return g.pure(s)
+}
+
+// once returns s, the value of an expression of the program, or a
+// temporary holding it, so that it can be repeated.
+func (g *pairGen) once(s string) string {
 	if jsIdent.MatchString(s) || intLiteral(s) {
 		return s
 	}
 	return g.temp(s)
 }
 
-// held is a literal or temporary with the value s has now.
-func (g *pairGen) held(s string) string {
-	if intLiteral(s) {
+// load returns s, the value of the expression e of the program, to be used
+// at most once.
+func (g *pairGen) load(e ast.Expr, s string) string {
+	if jsIdent.MatchString(s) || intLiteral(s) {
 		return s
 	}
-	return g.temp(s)
+	calls := false
+	ast.Inspect(e, func(n ast.Node) bool {
+		switch n := n.(type) {
+		case *ast.CallExpr:
+			calls = calls || !g.fe.info.Types[n.Fun].IsType()
+		case *ast.UnaryExpr:
+			calls = calls || n.Op == token.ARROW
+		}
+		return !calls
+	})
+	if calls {
+		return g.temp(s) // before the calls that follow
+	}
+	if !strings.HasPrefix(s, "(") || closesAt(s, 0) != len(s)-1 {
+		s = "(" + s + ")"
+	}
+	g.pre = append(g.pre, pairTemp{val: s})
+	return s
+}
+
+// prune drops the temporaries that neither the code in uses nor an effect
+// needs.
+func (g *pairGen) prune(uses ...string) {
+	var pre []pairTemp
+	for _, t := range slices.Backward(g.pre) {
+		if t.name == "" { // a load is evaluated where it is used, or here
+			if slices.ContainsFunc(uses, func(s string) bool { return strings.Contains(s, t.val) }) {
+				continue
+			}
+		} else if !slices.ContainsFunc(uses, func(s string) bool { return mentions(s, t.name) }) {
+			g.drop(t.name)
+			if t.pure {
+				continue
+			}
+			t.name = ""
+		}
+		uses = append(uses, t.val)
+		pre = append(pre, t)
+	}
+	slices.Reverse(pre)
+	g.pre = pre
+}
+
+// flush returns the comma expression that assigns the temporaries, for the
+// code in uses.
+func (g *pairGen) flush(uses ...string) string {
+	g.prune(uses...)
+	out := make([]string, len(g.pre))
+	for i, t := range g.pre {
+		out[i] = t.val
+		if t.name != "" {
+			out[i] = t.name + " = " + t.val
+		}
+	}
+	g.pre = nil
+	return strings.Join(out, ", ")
+}
+
+// drop removes the declaration of a temporary.
+func (g *pairGen) drop(name string) {
+	if i := slices.Index(g.fe.temps, name); i >= 0 {
+		g.fe.temps = slices.Delete(g.fe.temps, i, i+1)
+	}
+}
+
+// forward assigns val, the new value of the half to, to it directly if val
+// is a temporary, returning the other half's value and val.
+func (g *pairGen) forward(to, other, val string) (string, string) {
+	i := slices.IndexFunc(g.pre, func(t pairTemp) bool { return t.name == val })
+	if i < 0 || mentions(other, to) {
+		return other, val
+	}
+	for _, t := range g.pre[i+1:] {
+		if !t.pure || t.name == to || mentions(t.val, to) {
+			return other, val
+		}
+	}
+	g.drop(val)
+	g.pre[i].name = to
+	for j := range g.pre[i+1:] {
+		g.pre[i+1+j].val = replaceIdent(g.pre[i+1+j].val, val, to)
+	}
+	return replaceIdent(other, val, to), to
+}
+
+// replaceIdent replaces the identifier name in s, JS code.
+func replaceIdent(s, name, by string) string {
+	var b strings.Builder
+	for i := 0; ; {
+		j := strings.Index(s[i:], name)
+		if j < 0 {
+			b.WriteString(s[i:])
+			return b.String()
+		}
+		j += i
+		end := j + len(name)
+		b.WriteString(s[i:j])
+		if (j == 0 || !isIdentByte(s[j-1])) && (end == len(s) || !isIdentByte(s[end])) {
+			b.WriteString(by)
+		} else {
+			b.WriteString(name)
+		}
+		i = end
+	}
 }
 
 func intLiteral(s string) bool {
@@ -481,13 +644,13 @@ func (g *pairGen) value(e ast.Expr, t types.Type) (string, string) {
 
 func (g *pairGen) fromBig(s string) (string, string) {
 	lo := g.temp("$rt.lo64(" + s + ")")
-	return g.temp("$rt.hi64()"), lo
+	return g.pure("$rt.hi64()"), lo
 }
 
 // result returns the halves of a runtime function that returns a pair.
 func (g *pairGen) result(call string) (string, string) {
 	lo := g.temp(call)
-	return g.temp("$rt.hi64()"), lo
+	return g.pure("$rt.hi64()"), lo
 }
 
 // constHalves returns the halves of an integer constant as int32 literals.
@@ -571,25 +734,16 @@ func (g *pairGen) convert(arg ast.Expr) (string, string) {
 	t := g.fe.expr(arg)
 	switch {
 	case fi.bits < 32 && !fi.signed:
-		return "0", g.number(t)
+		return "0", g.load(arg, t)
 	case fi.bits <= 32 && fi.signed:
-		t = g.simple(t)
+		t = g.once(t)
 		return "(" + t + " >> 31)", t
 	case fi.bits <= 32:
-		return "0", "(" + t + " | 0)"
+		return "0", "(" + g.load(arg, t) + " | 0)"
 	}
 	// int, uint, uintptr: exact numbers below 2^53.
-	t = g.simple(t)
+	t = g.once(t)
 	return "$rt.intHi(" + t + ")", "(" + t + " | 0)"
-}
-
-// number returns s, a number expression, for use as an operand of int32
-// operators.
-func (g *pairGen) number(s string) string {
-	if jsIdent.MatchString(s) || intLiteral(s) || strings.HasPrefix(s, "(") && closesAt(s, 0) == len(s)-1 {
-		return s
-	}
-	return "(" + s + ")"
 }
 
 // bits lowers a function of math or math/bits whose result is a uint64.
@@ -654,7 +808,7 @@ func (g *pairGen) minMax(x *ast.CallExpr) (string, string) {
 		h, l = g.simple(h), g.simple(l)
 		bh, bl := g.expr(a)
 		bh, bl = g.simple(bh), g.simple(bl)
-		c := g.temp(g.less(op, bh, bl, h, l, signed))
+		c := g.pure(g.less(op, bh, bl, h, l, signed))
 		h, l = "("+c+" ? "+bh+" : "+h+")", "("+c+" ? "+bl+" : "+l+")"
 	}
 	return h, l
@@ -670,6 +824,9 @@ func (g *pairGen) compare(x *ast.BinaryExpr) string {
 			ah, al, bh, bl = bh, bl, ah, al
 		}
 		if bh == "0" && bl == "0" {
+			if al == "0" {
+				return "(" + ah + " " + x.Op.String() + "= 0)"
+			}
 			if ah == "0" {
 				return "(" + al + " " + x.Op.String() + "= 0)"
 			}
@@ -747,7 +904,7 @@ func (g *pairGen) binary(op token.Token, ah, al, bh, bl string) (string, string)
 			return "((~" + bh + " + (" + bl + " === 0 ? 1 : 0)) | 0)", "(-" + bl + " | 0)"
 		}
 		ah, bh, al, bl = g.simple(ah), g.simple(bh), g.simple(al), g.simple(bl)
-		l := g.temp("(" + al + " - " + bl + ") | 0")
+		l := g.pure("(" + al + " - " + bl + ") | 0")
 		// The borrow is the high bit of ~a & b | (~a | b) & (a - b).
 		return "((" + ah + " - " + bh + " - ((~" + al + " & " + bl + " | (~" + al + " | " + bl + ") & " + l + ") >>> 31)) | 0)", l
 	case token.ADD:
@@ -761,7 +918,7 @@ func (g *pairGen) binary(op token.Token, ah, al, bh, bl string) (string, string)
 			return "((" + ah + " + " + bh + ") | 0)", al
 		}
 		ah, al, bh, bl = g.simple(ah), g.simple(al), g.simple(bh), g.simple(bl)
-		l := g.temp("(" + al + " + " + bl + ") | 0")
+		l := g.pure("(" + al + " + " + bl + ") | 0")
 		// The carry is the high bit of a & b | (a | b) & ~(a + b).
 		carry := "(" + al + " & " + bl + " | (" + al + " | " + bl + ") & ~" + l + ")"
 		if n, err := strconv.ParseInt(bl, 10, 32); err == nil {
@@ -804,8 +961,8 @@ func (g *pairGen) mul(ah, al, bh, bl string) (string, string) {
 			mh = fmt.Sprintf("((((%s >>> 16) * %d) + (((%s & 65535) * %d) >>> 16)) >>> 16)", al, lu, al, lu)
 		default:
 			b0, b1 := lu&0xffff, lu>>16
-			t := g.temp(fmt.Sprintf("(Math.imul(%s >>> 16, %d) + (Math.imul(%s & 65535, %d) >>> 16)) | 0", al, b0, al, b0))
-			w := g.temp(fmt.Sprintf("((%s & 65535) + Math.imul(%s & 65535, %d)) | 0", t, al, b1))
+			t := g.pure(fmt.Sprintf("(Math.imul(%s >>> 16, %d) + (Math.imul(%s & 65535, %d) >>> 16)) | 0", al, b0, al, b0))
+			w := g.pure(fmt.Sprintf("((%s & 65535) + Math.imul(%s & 65535, %d)) | 0", t, al, b1))
 			mh = fmt.Sprintf("Math.imul(%s >>> 16, %d) + (%s >>> 16) + (%s >>> 16)", al, b1, t, w)
 		}
 	} else {
@@ -935,8 +1092,8 @@ func (fe *funcEmitter) rangePair(s *ast.RangeStmt, v *types.Var, start string) {
 	g := &pairGen{fe: fe}
 	nh, nl := g.value(s.X, v.Type())
 	nh, nl = g.held(nh), g.held(nl)
-	if len(g.pre) > 0 {
-		fe.w.ln("%s%s;", fe.mark(s), strings.Join(g.pre, ", "))
+	if pre := g.flush(nh, nl); pre != "" {
+		fe.w.ln("%s%s;", fe.mark(s), pre)
 	}
 	// The counter is a temporary: the body may assign v.
 	h, l := fe.tmp(), fe.tmp()

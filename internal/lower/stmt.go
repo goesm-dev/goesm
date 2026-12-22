@@ -948,8 +948,8 @@ func (fe *funcEmitter) forStmt(s *ast.ForStmt, label string) {
 			if fe.isSplit(v) {
 				g := &pairGen{fe: fe}
 				hi, lo := g.value(as.Rhs[i], v.Type())
-				if len(g.pre) > 0 {
-					w.ln("%s%s;", fe.mark(as), strings.Join(g.pre, ", "))
+				if pre := g.flush(hi, lo); pre != "" {
+					w.ln("%s%s;", fe.mark(as), pre)
 				}
 				fe.declare(v)
 				vh, vl := fe.splitNames(v)

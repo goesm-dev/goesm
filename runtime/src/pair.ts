@@ -213,15 +213,33 @@ function divmod(ah: number, al: number, bh: number, bl: number): number {
 }
 
 // The quotients and remainders of operands below 2^31, which most are, take
-// int32 operators.
+// int32 operators. For a divisor of up to 2^30, the quotient computed in
+// float64 is off by one at most as long as it is below 2^52, which the
+// remainder, below 2^31 then, tells.
 
 export function pairDivU(ah: number, al: number, bh: number, bl: number): number {
-  if ((ah | bh) === 0 && al >= 0 && bl > 0) return pair(0, (al / bl) | 0);
+  if (bh === 0 && bl > 0 && bl <= 1073741824) {
+    if (ah === 0 && al >= 0) return pair(0, (al / bl) | 0);
+    let q = Math.floor(((ah >>> 0) * 4294967296 + (al >>> 0)) / bl);
+    if (q < 4503599627370496) {
+      const r = (al - Math.imul(q | 0, bl)) | 0;
+      if (r < 0) q--;
+      else if (r >= bl) q++;
+      return pair((q * two_32) | 0, q | 0);
+    }
+  }
   return divmod(ah, al, bh, bl);
 }
 
 export function pairRemU(ah: number, al: number, bh: number, bl: number): number {
-  if ((ah | bh) === 0 && al >= 0 && bl > 0) return pair(0, al % bl);
+  if (bh === 0 && bl > 0 && bl <= 1073741824) {
+    if (ah === 0 && al >= 0) return pair(0, al % bl);
+    const q = ((ah >>> 0) * 4294967296 + (al >>> 0)) / bl;
+    if (q < 4503599627370496) {
+      const r = (al - Math.imul(q | 0, bl)) | 0;
+      return pair(0, r < 0 ? (r + bl) | 0 : r >= bl ? (r - bl) | 0 : r);
+    }
+  }
   divmod(ah, al, bh, bl);
   return pair(rh, rl);
 }
@@ -232,7 +250,7 @@ function negate(h: number, l: number): number {
 }
 
 export function pairDivS(ah: number, al: number, bh: number, bl: number): number {
-  if ((ah | bh) === 0 && al >= 0 && bl > 0) return pair(0, (al / bl) | 0);
+  if ((ah | bh) >= 0) return pairDivU(ah, al, bh, bl);
   const minus = (ah ^ bh) < 0;
   if (ah < 0) {
     al = negate(ah, al);
@@ -242,12 +260,12 @@ export function pairDivS(ah: number, al: number, bh: number, bl: number): number
     bl = negate(bh, bl);
     bh = $W[HI];
   }
-  const q = divmod(ah, al, bh, bl);
+  const q = pairDivU(ah, al, bh, bl);
   return minus ? negate($W[HI], q) : q;
 }
 
 export function pairRemS(ah: number, al: number, bh: number, bl: number): number {
-  if ((ah | bh) === 0 && al >= 0 && bl > 0) return pair(0, al % bl);
+  if ((ah | bh) >= 0) return pairRemU(ah, al, bh, bl);
   const minus = ah < 0;
   if (minus) {
     al = negate(ah, al);
@@ -257,8 +275,8 @@ export function pairRemS(ah: number, al: number, bh: number, bl: number): number
     bl = negate(bh, bl);
     bh = $W[HI];
   }
-  divmod(ah, al, bh, bl);
-  return minus ? negate(rh, rl) : pair(rh, rl);
+  const r = pairRemU(ah, al, bh, bl);
+  return minus ? negate($W[HI], r) : r;
 }
 
 // ---- 128-bit results: bits.Mul64, Add64 and Sub64
