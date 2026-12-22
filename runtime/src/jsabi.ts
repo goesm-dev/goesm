@@ -155,12 +155,15 @@ function setProp(o: Record<string, any>, k: string, x: any): void {
 // handles an exported signature names their JS methods (emitJSMethods);
 // a handle it could not see coming, such as one held by an `any` or of a
 // generic type (whose class all instantiations share), gets them here, from
-// t's method set: a prototype of t's own, made once, comes between the object
-// and its class.
+// t's method set: a prototype of t's own comes between the object and its
+// prototype, its class's or, for a pointer made with unsafe, one that reads the
+// fields (view in unsafe.ts).
 function withJSMethods(t: Type, v: any): any {
   const base = Object.getPrototypeOf(v);
   if (Object.hasOwn(base, jsMethods)) return v;
-  let proto = methodProtos.get(t);
+  let protos = methodProtos.get(base);
+  if (protos === undefined) methodProtos.set(base, protos = new WeakMap());
+  let proto = protos.get(t);
   if (proto === undefined) {
     proto = Object.create(base, { [jsMethods]: { value: true } }) as object;
     for (const [key, m] of t.methods) {
@@ -174,15 +177,15 @@ function withJSMethods(t: Type, v: any): any {
         writable: true,
       });
     }
-    methodProtos.set(t, proto);
+    protos.set(t, proto);
   }
   Object.setPrototypeOf(v, proto);
   return v;
 }
 
-// methodProtos are the prototypes withJSMethods made, by pointer type;
-// jsMethods marks them.
-const methodProtos = /* @__PURE__ */ new WeakMap<Type, object>();
+// methodProtos are the prototypes withJSMethods made, by the prototype below
+// them and the pointer type; jsMethods marks them.
+const methodProtos = /* @__PURE__ */ new WeakMap<object, WeakMap<Type, object>>();
 const jsMethods = /* @__PURE__ */ Symbol();
 
 function isFieldName(t: Type, name: string): boolean {

@@ -316,6 +316,11 @@ test("JS calling ABI: handles inside an any, of generic types, have their method
   assert.deepEqual(Object.keys(box), Object.keys(box).filter((k) => k !== "Get" && k !== "Set"));
   assert.equal(m.Lookup("box").Get, box.Get);
   assert.notEqual(names.Get, box.Get);
+  // A pointer to a value of another type reads that type's fields, also after
+  // an ordinary handle of its own type got the methods.
+  assert.equal(m.Lookup("cast").Get(), 11);
+  assert.equal(m.Lookup("cast").Get(), 11);
+  assert.equal(m.Lookup("box").Get(), 7);
   // A handle another package of the module boxed, which the entry forwards.
   assert.equal(m.Lookup("registry").N(), 3);
   // Handles that generic code boxed, from a type parameter.
