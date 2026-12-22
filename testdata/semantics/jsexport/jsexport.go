@@ -8,6 +8,7 @@ import (
 	"errors"
 	"strconv"
 	"strings"
+	"syscall/js"
 	"time"
 
 	"example.com/sem/jsexport/registry"
@@ -25,6 +26,15 @@ func Count(s string) (runes, bytes int) {
 }
 
 var ErrEmpty = errors.New("empty input")
+
+// Same returns v itself.
+func Same(v js.Value) js.Value { return v }
+
+// SameLater returns v itself after a wait.
+func SameLater(v js.Value) js.Value {
+	time.Sleep(time.Millisecond)
+	return v
+}
 
 // Sum adds comma-separated integers.
 func Sum(s string) (int, error) {

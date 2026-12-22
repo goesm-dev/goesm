@@ -111,6 +111,7 @@ Changes on `main` since v0.0.1-beta.9: [v0.0.1-beta.9...main](https://github.com
 
 ### JS calling ABI
 
+- An exported function that blocks and returns a single `js.Value` resolves to the value. Its wrapper read the value from the Promise of the call instead of from the result, so JavaScript always got `undefined`: a Worker's `func Fetch(request, env js.Value) js.Value` returned no `Response`.
 - A `time.Time` crosses as a `Date` of the same instant, both ways, also inside slices, maps, structs, pointers and an `any`: exported functions return a `Date` for it and take a `Date`, and `//goesm:import` functions get and return one. It crossed as an empty object, since its fields are unexported, and an argument was the zero time. A `Date` has milliseconds and no location, so a `time.Time` that comes back from JavaScript is in UTC, to the millisecond, as `encoding/json` decodes a `Date`'s JSON; `null` is the zero time, and a value other than a valid `Date` panics. A `*time.Time` is a `Date` or `null` instead of a handle. An embedded `time.Time` or `*time.Time` is a field named `Time` rather than promoting fields. A `Date` that JavaScript passes for an `any` is its JSON, a string, as `encoding/json` would decode it. TypeScript and the declaration files of `emit-ts -dts` type them `Date` and `Date | null` ([docs/js-exports.md](docs/js-exports.md#conversions)).
 
 ### Tools
