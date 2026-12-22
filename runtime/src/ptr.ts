@@ -13,7 +13,7 @@
 // arithmetic would need the planned ArrayBuffer-backed memory model.
 
 import { indexError, plainPanic, runtimePanic } from "./panic.ts";
-import { Slice } from "./slice.ts";
+import { made, Slice } from "./slice.ts";
 import { Type, isAggregate } from "./types.ts";
 
 export class Cell<T> {
@@ -105,7 +105,7 @@ export function arrayElemPtr(a: any[], i: number): any {
 export function sliceElemPtr(s: Slice<any> | null, i: number): any {
   const n = s === null ? 0 : s.$length;
   if (i < 0 || i >= n) indexError(i, n);
-  return arrayElemPtr(s!.$array, s!.$offset + i);
+  return arrayElemPtr(made(s!), s!.$offset + i);
 }
 
 // sameElem is &s[i] == &t[j] of slices (elemAddrEq in the lowering):

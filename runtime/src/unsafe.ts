@@ -13,7 +13,7 @@
 import { boxOf, Iface } from "./iface.ts";
 import { runtimePanic } from "./panic.ts";
 import { arrayElemPtr, fieldPtr, fieldPtrTarget, indexPtrTarget } from "./ptr.ts";
-import { arrayCap, elemOrigins, reach, Slice } from "./slice.ts";
+import { arrayCap, elemOrigins, made, reach, Slice } from "./slice.ts";
 import { bytesToString, stringToBytes } from "./string.ts";
 import { alignOf, ctorTypes, isAggregate, Kind, sizeOf, Type } from "./types.ts";
 
@@ -266,7 +266,7 @@ function dataOf(s: Slice<any>, elem: Type): any {
     elemOrigins.set(e, { a: s.$array, i: s.$offset });
     return e;
   }
-  return arrayElemPtr(s.$array, s.$offset);
+  return arrayElemPtr(made(s), s.$offset);
 }
 
 function readOnly(): never {

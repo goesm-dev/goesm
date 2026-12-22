@@ -6,6 +6,7 @@
 // private to this module, which leaves room for TypedArray/ArrayBuffer backed
 // slices (needed for unsafe and efficient []byte) later.
 
+import { Complex, complexZero } from "./complex.ts";
 import { copy } from "./iface.ts";
 import { indexError, runtimePanic, sliceError } from "./panic.ts";
 import { arrayElemPtr, arrayViews as views, assign } from "./ptr.ts";
@@ -78,12 +79,40 @@ export function arrayCap(arr: any[]): number {
   return (arr as any).$cap ?? arr.length;
 }
 
-// reach makes the missing elements arr[from:to] of an array that spare
-// marked.
+// The array that append makes for elements of other types ends at the last
+// element made too, but is not marked: its capacity is that of the slices of
+// it, and the zero value follows from its first element, which it has. Where
+// that would not do, for a slice with less than its capacity (s[i:j:max]) or a
+// pointer to an element (made), it is filled to its capacity.
+
+// reach makes the missing elements arr[from:to].
 export function reach<T>(arr: T[], from: number, to: number): void {
   const zero = (arr as any).$zero as (() => T) | undefined;
-  if (zero === undefined) return;
-  for (let i = from; i < to; i++) if (arr[i] === undefined) arr[i] = zero();
+  if (zero !== undefined) {
+    for (let i = from; i < to; i++) if (arr[i] === undefined) arr[i] = zero();
+  } else if (arr.length < to && Array.isArray(arr)) {
+    const z = zeroLike(arr[0]);
+    while (arr.length < to) arr.push(z);
+  }
+}
+
+// zeroLike returns the zero value of the type of v, an element that is
+// neither a struct nor an array.
+function zeroLike(v: any): any {
+  switch (typeof v) {
+    case "number": return 0;
+    case "string": return "";
+    case "boolean": return false;
+    case "bigint": return 0n;
+  }
+  return v instanceof Complex ? complexZero : null;
+}
+
+// made returns the backing array of s with the elements to its capacity.
+export function made<T>(s: Slice<T>): T[] {
+  const a = s.$array, end = s.$offset + s.$capacity;
+  if (a.length < end && (a as any).$zero === undefined) reach(a, a.length, end);
+  return a;
 }
 
 // newBytes returns n zero bytes. V8 keeps the store of a Uint8Array of at
@@ -160,6 +189,7 @@ export function slice<T = any>(s: S<T>, lo?: number, hi?: number, max?: number):
   if (l < 0 || h < l || m < h || m > c) sliceError(l, h, max, c);
   if (s === null) return null;
   if (h > s.$length) reach(s.$array, s.$offset + s.$length, s.$offset + h);
+  if (m < c) made(s);
   return new Slice(s.$array, s.$offset + l, h - l, m - l);
 }
 
@@ -186,7 +216,7 @@ export function sliceToArrayPtr<T = any>(s: S<T>, n: number): T[] | null {
   if (l < n) runtimePanic(`cannot convert slice with length ${l} to array or pointer to array with length ${n}`);
   if (s === null) return null;
   const a = s.$array, off = s.$offset;
-  if (off === 0 && arrayCap(a) === n && !isBytes(a)) return a; // a Go array is a JS array
+  if (off === 0 && s.$capacity === n && arrayCap(a) === n && !isBytes(a)) return a; // a Go array is a JS array
   let m = viewCache.get(a);
   if (m === undefined) viewCache.set(a, (m = new Map()));
   const key = off + ":" + n;
@@ -269,7 +299,7 @@ export function append<T = any>(s: S<T>, vals: T[], zero: () => T, et?: Type): S
 // grown returns the backing array of append(s, ...) for a length of newLen
 // that exceeds s's capacity, holding s's elements; et as in append. Elements
 // that are aggregates are copied, unless move is set: nothing else refers to
-// them (own in appendNewIn1). Their array holds only them (see spare).
+// them (own in appendIn1).
 function grown<T>(s: S<T>, newLen: number, zero: () => T, et?: Type, move = false): Slice<T> {
   if (newLen > maxSliceLen) runtimePanic("growslice: len out of range");
   const n = s === null ? 0 : s.$length;
@@ -279,26 +309,25 @@ function grown<T>(s: S<T>, newLen: number, zero: () => T, et?: Type, move = fals
     if (n > 0) copyInto(b, 0, s!.$array, s!.$offset, n);
     return new Slice(b as any, 0, newLen, newCap);
   }
+  // The array holds only the elements (see spare).
   const agg = et !== undefined && isAggregate(et);
-  if (!agg && (s === null || Array.isArray(s.$array))) {
-    // A copy of the elements, then the zero values pushed: an array
-    // without holes, which engines copy and store into fastest.
-    const arr = n === 0 ? [] : s!.$array.slice(s!.$offset, s!.$offset + n);
-    const z = zero();
-    if (typeof z !== "object" || z === null) for (let i = n; i < newCap; i++) arr.push(z);
-    else for (let i = n; i < newCap; i++) arr.push(zero());
-    return new Slice(arr, 0, newLen, newCap);
-  }
+  const arr = n === 0 ? [] : s!.$array.slice(s!.$offset, s!.$offset + n);
   if (agg) {
-    const arr = n === 0 ? [] : s!.$array.slice(s!.$offset, s!.$offset + n);
     if (!move) for (let i = 0; i < n; i++) arr[i] = copy(et!, arr[i]);
     spare(arr, zero, newCap);
-    return new Slice(arr, 0, newLen, newCap);
   }
-  const arr = new Array<T>(newCap);
-  for (let i = 0; i < n; i++) arr[i] = s!.$array[s!.$offset + i];
-  fillZero(arr, newLen, newCap, zero);
-  return new Slice(arr, 0, newLen, newCap);
+  return new Slice(Array.isArray(arr) ? arr : Array.from(arr as T[]), 0, newLen, newCap);
+}
+
+// grownIn makes room for m more elements after those of s, whose variable
+// owns the array (own is 3 in appendIn1), reporting whether it did: the array
+// grows as it is, unless elements at its start are no longer in use.
+function grownIn(s: Slice<any>, m: number): boolean {
+  const a = s.$array, n = s.$length + m;
+  if (s.$offset !== 0 || n > maxSliceLen || isBytes(a)) return false;
+  s.$capacity = grow(s.$capacity, n);
+  if ((a as any).$cap !== undefined) (a as any).$cap = s.$capacity;
+  return true;
 }
 
 // append1 is append(s, v) for a non-aggregate v (the common case), without
@@ -320,16 +349,36 @@ export function sliceHeader<T>(s: S<T>): S<T> {
 }
 
 // appendIn1 is x = append(x, v) for a local variable x that may own its
-// header (internal/lower/owned.go): no other variable holds the header
-// when own is set, so the element is stored and the length increased in
-// place if the capacity allows. Otherwise it is append1, whose header the
-// variable then owns.
-export function appendIn1<T = any>(s: S<T>, v: T, zero: () => T, own: boolean): Slice<T> {
+// header (internal/lower/owned.go). own is 1 if it does: no other variable
+// holds the header, so the element is stored and the length increased in
+// place if the capacity allows. own is 3 if it owns the array too, which then
+// grows in place (grownIn). Otherwise it is append1, whose header the variable
+// then owns. It returns s itself if own stays as it is, and leaves the new
+// value of own in $R.r1 if not.
+export function appendIn1<T = any>(s: S<T>, v: T, zero: () => T, own: number): Slice<T> {
+  if (own !== 0 && s !== null && s.$length < s.$capacity) {
+    const a = s.$array, j = s.$offset + s.$length++;
+    if (j === a.length) a.push(v); // what engines do fastest
+    else a[j] = v;
+    return s;
+  }
+  if (own === 3 && grownIn(s!, 1)) {
+    s!.$length = s!.$array.push(v);
+    return s!;
+  }
+  if (s === null) return ($R.r1 = 3, new Slice([v], 0, 1, 1));
+  $R.r1 = s.$length < s.$capacity ? 1 : 3;
+  return append1(s, v, zero);
+}
+
+// appendByteIn is appendIn1 for a []byte. Its array, a Uint8Array, does not
+// grow in place: own is a boolean, and set after every append.
+export function appendByteIn(s: S<number>, v: number, own: boolean): Slice<number> {
   if (own && s !== null && s.$length < s.$capacity) {
     s.$array[s.$offset + s.$length++] = v;
     return s;
   }
-  return append1(s, v, zero);
+  return append1(s, v, zeroByte);
 }
 
 // sliceIn is x = x[lo:hi] for a variable x that may own its header, as
@@ -348,52 +397,45 @@ export function sliceIn<T = any>(s: S<T>, lo: number | undefined, hi: number | u
 }
 
 // appendNewIn1 is appendIn1 for a value v of element type et, an aggregate or
-// a type parameter, made for the call alone, as appendNew1 is append1. own is
-// 1 if the variable owns its header and 3 if it owns the array and its
-// elements too: a full array then grows as it is, or gives its elements to a
-// larger one if some at its start are no longer in use. It leaves the new
-// value of own in $R.r1.
+// a type parameter, made for the call alone, as appendNew1 is append1. With
+// own 3 the variable owns the elements too, which are not copied then.
 export function appendNewIn1<T = any>(s: S<T>, v: T, zero: () => T, own: number, et: Type): Slice<T> {
-  if (s === null || s.$length === s.$capacity) {
-    $R.r1 = 3;
-    if (own === 3 && s!.$offset === 0 && isAggregate(et)) {
-      const a = s!.$array;
-      s!.$length = a.push(v);
-      s!.$capacity = (a as any).$cap = grow(s!.$capacity, s!.$length);
-      return s!;
-    }
-    const r = grown(s, (s === null ? 0 : s.$length) + 1, zero, et, own === 3);
-    r.$array[r.$length - 1] = v;
-    return r;
+  if (own !== 0 && s !== null && s.$length < s.$capacity) {
+    const a = s.$array, j = s.$offset + s.$length++;
+    if (j === a.length) a.push(v);
+    else if (a[j] !== undefined && isAggregate(et)) assign(et, a[j], v);
+    else a[j] = v;
+    return s;
   }
-  $R.r1 = own || 1;
-  if (own === 0) return appendNew1(s, v, zero, et);
-  const j = s.$offset + s.$length++;
-  const o = s.$array[j];
-  if (o !== undefined && isAggregate(et)) assign(et, o, v);
-  else s.$array[j] = v;
-  return s;
+  if (own === 3 && grownIn(s!, 1)) {
+    s!.$length = s!.$array.push(v);
+    return s!;
+  }
+  $R.r1 = s !== null && s.$length < s.$capacity ? 1 : 3;
+  return appendNew1(s, v, zero, et, own === 3);
 }
 
-// appendNewIn is appendNewIn1 for several values made for the call alone.
-export function appendNewIn<T = any>(s: S<T>, vals: T[], zero: () => T, own: number, et: Type): S<T> {
-  const n = s === null ? 0 : s.$length;
-  if (s === null || n + vals.length > s.$capacity) {
-    if (vals.length === 0) return $R.r1 = 0, s; // nil
-    const r = grown(s, n + vals.length, zero, et, own === 3);
-    for (let i = 0; i < vals.length; i++) r.$array[n + i] = vals[i];
-    $R.r1 = 3;
-    return r;
+// appendIn is appendIn1 for several elements, and for elements of an
+// aggregate type or a type parameter et made for the call alone.
+export function appendIn<T = any>(s: S<T>, vals: T[], zero: () => T, own: number | boolean, et?: Type): S<T> {
+  const n = s === null ? 0 : s.$length, m = vals.length;
+  if (s === null || n + m > s.$capacity) {
+    if (m === 0) return null;
+    if (own !== 3 || !grownIn(s!, m)) {
+      $R.r1 = 3;
+      s = grown(s, n + m, zero, et, own === 3);
+    }
+  } else if (!own) {
+    $R.r1 = 1;
+    s = sliceHeader(s);
   }
-  $R.r1 = own || 1;
-  if (own === 0) s = new Slice(s.$array, s.$offset, n, s.$capacity);
-  s.$length = n + vals.length;
-  const a = s.$array, j = s.$offset + n, agg = isAggregate(et);
-  for (let i = 0; i < vals.length; i++) {
-    const o = a[j + i];
-    if (agg && o !== undefined) assign(et, o, vals[i]);
+  const a = s!.$array, j = s!.$offset + n, agg = et !== undefined && isAggregate(et);
+  for (let i = 0; i < m; i++) {
+    const o = agg ? a[j + i] : undefined;
+    if (o !== undefined) assign(et!, o, vals[i]);
     else a[j + i] = vals[i];
   }
+  s!.$length = n + m;
   return s;
 }
 
@@ -404,26 +446,19 @@ export function copies<T = any>(s: S<T> | string, et: Type): T[] {
   return isAggregate(et) ? a.map((v) => copy(et, v)) : a;
 }
 
-// appendIn is appendIn1 for several elements.
-export function appendIn<T = any>(s: S<T>, vals: T[], zero: () => T, own: boolean): S<T> {
-  if (own && s !== null && s.$length + vals.length <= s.$capacity) {
-    const a = s.$array, j = s.$offset + s.$length;
-    for (let i = 0; i < vals.length; i++) a[j + i] = vals[i];
-    s.$length += vals.length;
-    return s;
-  }
-  return fresh(append(s, vals, zero), s);
-}
-
 // appendSliceIn is appendIn1 for append(x, src...).
-export function appendSliceIn<T = any>(dst: S<T>, src: S<T>, zero: () => T, own: boolean): S<T> {
-  if (own && dst !== null && src !== null && dst.$length + src.$length <= dst.$capacity) {
-    const n = dst.$length, m = src.$length; // src may be dst
-    dst.$length = n + m;
-    copyInto(dst.$array, dst.$offset + n, src.$array, src.$offset, m);
+export function appendSliceIn<T = any>(dst: S<T>, src: S<T>, zero: () => T, own: number | boolean): S<T> {
+  const n = dst === null ? 0 : dst.$length, m = src === null ? 0 : src.$length; // src may be dst
+  const fits = dst !== null && n + m <= dst.$capacity;
+  if (own ? fits || own === 3 && grownIn(dst!, m) : m === 0 && dst === null) {
+    if (m > 0) {
+      dst!.$length = n + m;
+      copyInto(dst!.$array, dst!.$offset + n, src!.$array, src!.$offset, m);
+    }
     return dst;
   }
-  return fresh(appendSlice(dst, src, zero), dst);
+  $R.r1 = fits ? 1 : 3;
+  return m === 0 ? sliceHeader(dst) : appendSlice(dst, src, zero);
 }
 
 // appendStringIn is appendIn1 for append(b, s...) of a string s.
@@ -447,8 +482,8 @@ function fresh<T>(r: S<T>, s: S<T>): S<T> {
 
 // appendNew1 is append(s, v) for a value v of element type et (an aggregate
 // or a type parameter) made for the call alone: a literal, or a copy the
-// caller made. It is not copied again.
-export function appendNew1<T = any>(s: S<T>, v: T, zero: () => T, et: Type): Slice<T> {
+// caller made. It is not copied again. move is that of grown.
+export function appendNew1<T = any>(s: S<T>, v: T, zero: () => T, et: Type, move = false): Slice<T> {
   if (s !== null && s.$length < s.$capacity) {
     const j = s.$offset + s.$length;
     const o = s.$array[j];
@@ -456,7 +491,7 @@ export function appendNew1<T = any>(s: S<T>, v: T, zero: () => T, et: Type): Sli
     else s.$array[j] = v;
     return new Slice(s.$array, s.$offset, s.$length + 1, s.$capacity);
   }
-  const r = grown(s, (s === null ? 0 : s.$length) + 1, zero, et);
+  const r = grown(s, (s === null ? 0 : s.$length) + 1, zero, et, move);
   r.$array[r.$length - 1] = v;
   return r;
 }
@@ -485,6 +520,8 @@ function copyInto(dst: any, d: number, src: any, so: number, n: number): void {
     return;
   }
   if (dst === src && d > so) {
+    // The elements after the last one made first: the array has no holes.
+    for (let i = dst.length - d; i < n; i++) dst.push(src[so + i]);
     for (let i = n - 1; i >= 0; i--) dst[d + i] = src[so + i];
     return;
   }
@@ -617,6 +654,7 @@ export function unsafeSlice<T = any>(x: S<T> | T[] | null, i: number, n: number,
   }
   if (checked && (i < 0 || i >= len)) indexPanic(i, len);
   if (i + n > c) runtimePanic("unsafe.Slice: len out of range (beyond the underlying array)");
+  if (x instanceof Slice) made(x);
   reach(arr, off + i, off + i + n);
   return new Slice(arr, off + i, n, n);
 }
@@ -631,7 +669,7 @@ export function sliceData<T = any>(s: S<T>, aggregate: boolean): any {
     elemOrigins.set(e, { a: s.$array, i: s.$offset });
     return e;
   }
-  return arrayElemPtr(s.$array, s.$offset);
+  return arrayElemPtr(made(s), s.$offset);
 }
 
 // elemOrigins remembers where the aggregate elements that unsafe.SliceData
