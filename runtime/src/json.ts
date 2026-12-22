@@ -26,9 +26,9 @@ import {
 import type { S } from "./index.ts";
 
 // Abort is thrown to give up on the fast path.
-const Abort = { abort: true };
+export const Abort = { abort: true };
 
-function abort(): never {
+export function abort(): never {
   throw Abort;
 }
 
@@ -171,7 +171,7 @@ function quote(s: string): string {
 
 // utf8Len returns the length of the valid UTF-8 sequence at s[i] (a byte
 // >= 0x80), or 0.
-function utf8Len(s: string, i: number): number {
+export function utf8Len(s: string, i: number): number {
   const c = s.charCodeAt(i);
   const b1 = s.charCodeAt(i + 1); // NaN past the end
   if (c >= 0xc2 && c <= 0xdf) return (b1 & 0xc0) === 0x80 ? 2 : 0;
@@ -568,7 +568,7 @@ export function jsonMarshalStringWith(f: (v: any, d: number) => any, v: any): st
 
 // ---- Unmarshal ----
 
-class Decoder {
+export class Decoder {
   i = 0;
   declare s: string;
   constructor(s: string) {

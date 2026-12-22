@@ -409,9 +409,9 @@ func (fe *funcEmitter) commaOk(e ast.Expr) (string, types.Type, bool, bool) {
 		if mt, ok := under(fe.info.TypeOf(x.X)).(*types.Map); ok {
 			tuple := types.NewTuple(types.NewVar(0, nil, "", mt.Elem()), types.NewVar(0, nil, "", types.Typ[types.Bool]))
 			if z, ok := fe.plainZero(mt.Elem()); ok {
-				return fmt.Sprintf("%s$rt.mapLookupV(%s, %s, %s)", fe.mark(x), fe.expr(x.X), fe.valueOf(x.Index, mt.Key()), z), tuple, true, true
+				return fmt.Sprintf("%s$rt.mapLookupV(%s, %s, %s)", fe.mark(x), fe.expr(x.X), fe.lookupKey(x.Index, mt.Key()), z), tuple, true, true
 			}
-			return fmt.Sprintf("%s$rt.mapLookup(%s, %s, %s)", fe.mark(x), fe.expr(x.X), fe.valueOf(x.Index, mt.Key()), fe.zeroFn(mt.Elem())), tuple, true, true
+			return fmt.Sprintf("%s$rt.mapLookup(%s, %s, %s)", fe.mark(x), fe.expr(x.X), fe.lookupKey(x.Index, mt.Key()), fe.zeroFn(mt.Elem())), tuple, true, true
 		}
 	case *ast.TypeAssertExpr:
 		t := fe.info.TypeOf(x.Type)
@@ -1260,7 +1260,11 @@ func (fe *funcEmitter) rangeLoop(s *ast.RangeStmt, label string) {
 		w.ln("}")
 	case *types.Map:
 		k, v := fe.tmp(), fe.tmp()
-		w.ln("%s%sfor (const [%s, %s] of $rt.mapRange(%s)) {", m, lp, k, v, fe.expr(s.X))
+		if !hasVal && directKey(u.Key()) {
+			w.ln("%s%sfor (const %s of $rt.mapKeys(%s)) {", m, lp, k, fe.expr(s.X))
+		} else {
+			w.ln("%s%sfor (const [%s, %s] of $rt.mapRange(%s)) {", m, lp, k, v, fe.expr(s.X))
+		}
 		w.indent++
 		val := ""
 		if hasVal {

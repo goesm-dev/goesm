@@ -2,6 +2,7 @@ package test
 
 import (
 	"bufio"
+	"encoding/json"
 	"fmt"
 	"net"
 	"os"
@@ -163,6 +164,65 @@ func TestUseCaseLibraries(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestUseCaseProtoJSON checks that protojson encodes and decodes the usual
+// messages in the runtime (runtime/src/protojson.ts), without protobuf's own
+// code, which gives the same results many times slower.
+func TestUseCaseProtoJSON(t *testing.T) {
+	requireNode(t)
+	js := buildPkg(t, testdata("usecases"), "./libs/protojsonkinds")
+	// calls returns how often a run with env calls the original functions.
+	calls := func(env ...string) map[string]int {
+		dir := t.TempDir()
+		if r := runWith(t, "", append(env, "NODE_V8_COVERAGE="+dir), "node", js); r.code != 0 {
+			t.Fatalf("%+v", r)
+		}
+		files, _ := filepath.Glob(filepath.Join(dir, "*.json"))
+		if len(files) == 0 {
+			t.Fatal("node wrote no coverage")
+		}
+		n := map[string]int{}
+		for _, file := range files {
+			b, err := os.ReadFile(file)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var cov struct {
+				Result []struct {
+					Functions []struct {
+						FunctionName string
+						Ranges       []struct{ Count int }
+					}
+				}
+			}
+			if err := json.Unmarshal(b, &cov); err != nil {
+				t.Fatal(err)
+			}
+			for _, r := range cov.Result {
+				for _, f := range r.Functions {
+					if strings.Contains(f.FunctionName, "marshalOriginal") || strings.Contains(f.FunctionName, "MarshalOriginal") {
+						n[f.FunctionName] += f.Ranges[0].Count
+					}
+				}
+			}
+		}
+		return n
+	}
+	for name, n := range calls("PLAIN=1") {
+		if n != 0 {
+			t.Errorf("plain messages called %s %d times", name, n)
+		}
+	}
+	all := calls("COUNT=1")
+	if len(all) != 2 {
+		t.Errorf("original functions = %v; want those of Marshal and Unmarshal", all)
+	}
+	for name, n := range all {
+		if n == 0 {
+			t.Errorf("no message called %s", name)
+		}
 	}
 }
 
@@ -439,10 +499,11 @@ console.log(out.join("\n"));
 // reflection could then call, with the tables of internationalized domain
 // names, 1.72 MB with the methods of math/big and encoding/asn1 (see
 // TestBundleSize's httpget), and 1.60 MB with package unicode's tables of
-// letters, marks, numbers, punctuation, symbols and cases.
+// letters, marks, numbers, punctuation, symbols and cases, and 1.56 MB with
+// GODEBUG's bisect matcher and os.File.
 func TestUseCaseWebClient(t *testing.T) {
 	requireNode(t)
-	const max = 1_620_000
+	const max = 1_550_000
 	res, err := build.Build(build.Options{Dir: testdata("usecases"), Patterns: []string{"./webclient"}, OutDir: t.TempDir(), Minify: true})
 	if err != nil {
 		t.Fatal(err)
