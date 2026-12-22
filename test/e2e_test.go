@@ -106,6 +106,11 @@ func TestGolden(t *testing.T) {
 	for _, pkg := range []string{"basics", "complexnum", "conformance", "generics", "goroutines", "int64s", "panics", "stdlibuse"} {
 		t.Run(pkg, func(t *testing.T) { golden(t, pkg, bun) })
 	}
+	// With everything on halves that can be (internal/lower/split64.go).
+	t.Run("int64s on halves", func(t *testing.T) {
+		t.Setenv("GOESM_SPLIT64", "all")
+		golden(t, "int64s", bun)
+	})
 }
 
 // TestGoldenLocalTime compares local times in a time zone with daylight

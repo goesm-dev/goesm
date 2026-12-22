@@ -621,7 +621,7 @@ func (pe *pkgEmitter) emitFuncBody(w *writer, file *ast.File, fd *ast.FuncDecl, 
 	pe.byteBools, pe.byteBoolMakes = byteBools(pe.info, fd.Body)
 	pe.inBounds, pe.hdrLoops = inBoundsIndices(pe.info, fd.Body)
 	pe.scalar = scalarRangeVars(pe.info, fd.Body)
-	pe.split, pe.pairs = split64Vars(pe.info, fd.Recv, fd.Type.Params, fd.Type.Results, fd.Body, pe.prog.boxed)
+	pe.split, pe.pairs = split64Vars(pe.info, fd.Recv, fd.Type.Params, fd.Type.Results, fd.Body, pe.prog.boxed, pe.prog.split64)
 	pe.strBytes, pe.strMarshal = stringBytesVars(pe.info, fd.Body, pe.prog.boxed, fe.callBlocks)
 	pe.freshIfaces = freshIfaceVars(pe.info, fd.Body)
 	pe.owned = pe.findOwnedSlices(fd)

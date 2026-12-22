@@ -75,9 +75,10 @@ const (
 const free = -1
 
 // split64Vars returns the int64 and uint64 variables of a function to hold
-// as halves, and the operators and conversions to compute on halves.
-func split64Vars(info *types.Info, recv, params *ast.FieldList, results *ast.FieldList, body *ast.BlockStmt, boxed map[*types.Var]bool) (map[*types.Var]bool, map[ast.Expr]bool) {
-	if body == nil || split64Off || containsGoto(body) {
+// as halves, and the operators and conversions to compute on halves. mode is
+// $GOESM_SPLIT64.
+func split64Vars(info *types.Info, recv, params *ast.FieldList, results *ast.FieldList, body *ast.BlockStmt, boxed map[*types.Var]bool, mode string) (map[*types.Var]bool, map[ast.Expr]bool) {
+	if body == nil || mode == "off" || containsGoto(body) {
 		return nil, nil
 	}
 	f := &pairFlow{info: info, cands: map[*types.Var]bool{}, vars: map[*types.Var]int{}, exprs: map[ast.Expr]int{}, used: map[ast.Expr]bool{}, w: 1}
@@ -97,7 +98,7 @@ func split64Vars(info *types.Info, recv, params *ast.FieldList, results *ast.Fie
 	var vars map[*types.Var]bool
 	var exprs map[ast.Expr]bool
 	for i, x := range f.order {
-		if x == nil || !pairs[i] && !split64All {
+		if x == nil || !pairs[i] && mode != "all" {
 			continue
 		}
 		switch x := x.(type) {

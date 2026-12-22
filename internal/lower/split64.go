@@ -8,7 +8,6 @@ import (
 	"go/types"
 	"math/big"
 	"math/bits"
-	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -26,14 +25,10 @@ import (
 //
 // Closures may use a split variable: they capture name$hi and name$lo as
 // they would capture the variable.
-
+//
 // GOESM_SPLIT64=off computes everything on BigInts and GOESM_SPLIT64=all
 // everything on halves that can be, regardless of what it pays, which tests
 // use to exercise the lowering on all code.
-var (
-	split64Off = os.Getenv("GOESM_SPLIT64") == "off"
-	split64All = os.Getenv("GOESM_SPLIT64") == "all"
-)
 
 // isSplitType reports whether t is int64 or uint64, possibly named.
 func isSplitType(t types.Type) bool {
@@ -125,6 +120,12 @@ func (fe *funcEmitter) splitRead(v *types.Var) string {
 }
 
 func (fe *funcEmitter) materialize(hi, lo string, t types.Type) string {
+	if u, ok := literalHalves(hi, lo); ok {
+		if x := int64(u); intKindSigned(t) && x < 0 {
+			return "(" + strconv.FormatInt(x, 10) + "n)"
+		}
+		return strconv.FormatUint(u, 10) + "n"
+	}
 	if intKindSigned(t) {
 		return "$rt.pairI64(" + hi + ", " + lo + ")"
 	}
@@ -471,8 +472,9 @@ type pairGen struct {
 }
 
 type pairTemp struct {
-	name, val string
-	pure      bool // evaluating val has no effect
+	name, val string // name is "" if only the effects of val are needed
+	pure      bool   // evaluating val has no effect
+	load      bool   // val is part of the code that uses it (see load)
 }
 
 // temp returns a temporary holding s, the value of an expression of the
@@ -518,7 +520,8 @@ func (g *pairGen) once(s string) string {
 }
 
 // load returns s, the value of the expression e of the program, to be used
-// at most once.
+// at most once. It may panic, so code that evaluates it conditionally takes
+// it from always.
 func (g *pairGen) load(e ast.Expr, s string) string {
 	if jsIdent.MatchString(s) || intLiteral(s) {
 		return s
@@ -539,7 +542,18 @@ func (g *pairGen) load(e ast.Expr, s string) string {
 	if !strings.HasPrefix(s, "(") || closesAt(s, 0) != len(s)-1 {
 		s = "(" + s + ")"
 	}
-	g.pre = append(g.pre, pairTemp{val: s})
+	g.pre = append(g.pre, pairTemp{val: s, load: true})
+	return s
+}
+
+// always returns the half s, or a temporary if s has a load, so that it need
+// not be evaluated.
+func (g *pairGen) always(s string) string {
+	for _, t := range g.pre {
+		if t.load && strings.Contains(s, t.val) {
+			return g.pure(s)
+		}
+	}
 	return s
 }
 
@@ -548,11 +562,11 @@ func (g *pairGen) load(e ast.Expr, s string) string {
 func (g *pairGen) prune(uses ...string) {
 	var pre []pairTemp
 	for _, t := range slices.Backward(g.pre) {
-		if t.name == "" { // a load is evaluated where it is used, or here
+		if t.load { // evaluated where it is used, or here
 			if slices.ContainsFunc(uses, func(s string) bool { return strings.Contains(s, t.val) }) {
 				continue
 			}
-		} else if !slices.ContainsFunc(uses, func(s string) bool { return mentions(s, t.name) }) {
+		} else if t.name != "" && !slices.ContainsFunc(uses, func(s string) bool { return mentions(s, t.name) }) {
 			g.drop(t.name)
 			if t.pure {
 				continue
@@ -788,7 +802,7 @@ func (g *pairGen) count(x *ast.CallExpr) string {
 	case "OnesCount64":
 		return "$rt.pairOnes(" + h + ", " + l + ")"
 	default:
-		h = g.simple(h)
+		h, l = g.simple(h), g.always(l)
 		if name == "Len64" {
 			return "(" + h + " !== 0 ? 64 - Math.clz32(" + h + ") : 32 - Math.clz32(" + l + "))"
 		}
@@ -853,6 +867,9 @@ func (g *pairGen) less(op token.Token, ah, al, bh, bl string, signed bool) strin
 			return strconv.FormatUint(uint64(uint32(n)), 10)
 		}
 		return "(" + s + " >>> 0)"
+	}
+	if ah != bh || !intLiteral(ah) {
+		al, bl = g.always(al), g.always(bl)
 	}
 	low := unsigned(al) + " " + op.String() + " " + unsigned(bl)
 	if ah == bh && intLiteral(ah) {

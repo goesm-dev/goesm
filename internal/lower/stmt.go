@@ -622,11 +622,14 @@ func (fe *funcEmitter) discard(m, val string) {
 			return
 		}
 	}
-	if jsIdent.MatchString(v) || jsLiteral.MatchString(v) {
+	if jsIdent.MatchString(v) || jsLiteral.MatchString(v) || pairRead.MatchString(v) {
 		return
 	}
 	fe.w.ln("%s%s;", m, val)
 }
+
+// pairRead matches the value of a variable held as two halves.
+var pairRead = regexp.MustCompile(`^\$rt\.pair[UI]64\([\w$]+\$hi, [\w$]+\$lo\)$`)
 
 // raceNoop reports whether x is a call of an internal/race function, which
 // does nothing without the race detector, whose arguments have no effect:
