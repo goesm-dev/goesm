@@ -1722,7 +1722,7 @@ export function native$reflect$convertValue(dst: Type, src: Type, x: any): any {
   if (dk === Kind.Pointer && sk === Kind.Slice) {
     if (x === null) return null;
     if (x.$array instanceof Uint8Array && x.$length >= dst.elem!.len) return sliceToArrayPtr(x, dst.elem!.len);
-    if (x.$offset === 0 && arrayCap(x.$array) === dst.elem!.len) return x.$array;
+    if (x.$offset === 0 && x.$capacity === dst.elem!.len && arrayCap(x.$array) === dst.elem!.len) return x.$array;
     plainPanic("reflect: converting a slice to an array pointer that does not share its whole backing array is not supported by goesm");
   }
   return copy(src, x);

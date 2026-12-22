@@ -1271,7 +1271,7 @@ function mergesIfaces(t: Type): boolean {
 // mergesIfaces, holds a non-nil pointer, which Go decodes into. seen holds
 // the pointees already looked at.
 function holdsPointer(t: Type, v: any, seen: Set<any> | null): boolean {
-  if (v === null || !mergesIfaces(t)) return false;
+  if (v === null || v === undefined || !mergesIfaces(t)) return false; // undefined: not made yet
   switch (t.kind) {
     case Kind.Interface:
       return v.t.kind === Kind.Pointer && v.v !== null;
@@ -1966,7 +1966,7 @@ class Full {
         }
         this.path.push(n);
         const j = sl!.$offset + n;
-        if (agg) reach(sl!.$array, j, j + 1); // spare elements made on first use
+        reach(sl!.$array, j, j + 1); // spare elements made on first use
         const x = this.val(e, sl!.$array[j]);
         if (!agg) sl!.$array[j] = x;
         this.path.pop();

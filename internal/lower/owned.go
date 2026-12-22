@@ -28,13 +28,15 @@ import (
 // variable can be passed to a function, returned or stored and keep being
 // appended to: the next append after such a use makes a new header again.
 //
-// The elements of a slice of structs or arrays are JS objects. An append
-// that grows the slice copies them, since other slices of the old array keep
-// it, unless the variable also owns its elements: it does once an append of
-// its own made the array, until the use of the variable copies its header,
-// slices it (y := x[i:j]) or takes the address of an element or of a part of
-// one (&x[i], a pointer method called on x[i]). The flag of such a variable is
-// a number: 1 if it owns its header, 3 if it owns the elements too.
+// An append that exceeds the capacity of the slice copies its elements to a
+// new array, since other slices of the old one keep it, unless the variable
+// also owns the array: it does once an append of its own made it, until a use
+// of the variable copies its header, slices it (y := x[i:j]) or takes the
+// address of an element or of a part of one (&x[i], a pointer method called
+// on x[i]). The array then grows in place, as a JS array that is pushed to
+// does. The flag of a variable is a number: 1 if it owns its header, 3 if it
+// owns the array too. A []byte, whose array is a Uint8Array of a fixed length,
+// only owns its header, and its flag is a boolean.
 
 // ownedSlices are the local slice variables of a function declaration and
 // its function literals that can own their headers.
@@ -367,7 +369,7 @@ func (pe *pkgEmitter) ownedIn(o *ownedSlices, recv *ast.FieldList, ft *ast.FuncT
 		}
 	}
 	for id, v := range shares {
-		if used[v] && pe.holdsObjects(v.Type()) {
+		if used[v] && pe.ownsArray(v.Type()) {
 			o.shares[id] = v
 		}
 	}
@@ -380,11 +382,12 @@ func (pe *pkgEmitter) ownedIn(o *ownedSlices, recv *ast.FieldList, ft *ast.FuncT
 	}
 }
 
-// holdsObjects reports whether the elements of slice type t are structs or
-// arrays, or may be (a type parameter).
-func (pe *pkgEmitter) holdsObjects(t types.Type) bool {
+// ownsArray reports whether a variable of slice type t can own the array of
+// the slice: any but a []byte.
+func (pe *pkgEmitter) ownsArray(t types.Type) bool {
 	e := under(t).(*types.Slice).Elem()
-	return isTypeParam(e) || isAggregate(e)
+	b, ok := e.Underlying().(*types.Basic)
+	return isTypeParam(e) || !ok || b.Kind() != types.Uint8
 }
 
 // elementRef returns the slice x if node n makes a reference to an element
@@ -476,22 +479,27 @@ func (fe *funcEmitter) ownedEscape(id *ast.Ident, v *types.Var, ref string) stri
 
 // notOwned is the flag of a slice of type t that owns nothing.
 func (pe *pkgEmitter) notOwned(t types.Type) string {
-	if pe.holdsObjects(t) {
+	if pe.ownsArray(t) {
 		return "0"
 	}
 	return "false"
 }
 
-// nowOwned is the flag of a slice of type t after e, append(x, ...) or
-// x[i:j], in place (inPlace), which was flag before.
-func (fe *funcEmitter) nowOwned(e ast.Expr, t types.Type, flag string) string {
+// inPlaceStmt writes x = e for a slice x of type t with the flag flag, e
+// being append(x, ...) or x[i:j]. The runtime returns the header it was given
+// if the flag stays as it is, and its new value in a register if not.
+func (fe *funcEmitter) inPlaceStmt(m, x, flag string, e ast.Expr, t types.Type) {
+	set := x + " = " + fe.mark(ast.Unparen(e)) + fe.inPlace(e, t, x, flag)
 	switch {
-	case !fe.pe.holdsObjects(t):
-		return "true"
+	case !fe.pe.ownsArray(t):
+		fe.w.ln("%s%s;", m, set)
+		fe.w.ln("%s = true;", flag)
 	case isSliceExpr(e):
-		return flag + " || 1"
+		fe.w.ln("%s%s;", m, set)
+		fe.w.ln("%s ||= 1;", flag)
+	default:
+		fe.w.ln("%sif (%s !== (%s)) %s = $rt.$R.r1;", m, x, set, flag)
 	}
-	return "$rt.$R.r1"
 }
 
 // ownedAppend lowers s, x = append(x, ...) or x = x[i:j], of a variable that
@@ -508,8 +516,7 @@ func (fe *funcEmitter) ownedAppend(s *ast.AssignStmt, m string) bool {
 		return false
 	}
 	flag, x := o.flags[v], fe.varRef(v)
-	fe.w.ln("%s%s = %s%s;", m, x, fe.mark(ast.Unparen(s.Rhs[0])), fe.inPlace(s.Rhs[0], v.Type(), x, flag))
-	fe.w.ln("%s = %s;", flag, fe.nowOwned(s.Rhs[0], v.Type(), flag))
+	fe.inPlaceStmt(m, x, flag, s.Rhs[0], v.Type())
 	return true
 }
 
@@ -543,12 +550,15 @@ func (fe *funcEmitter) inPlace(e ast.Expr, t types.Type, x, flag string) string 
 		if et == "" {
 			return "$rt.appendIn<" + ts + ">(" + x + ", $rt.toArray(" + src + "), " + zero + ", " + flag + ")"
 		}
-		return "$rt.appendNewIn<" + ts + ">(" + x + ", $rt.copies(" + src + et + "), " + zero + ", " + flag + et + ")"
+		return "$rt.appendIn<" + ts + ">(" + x + ", $rt.copies(" + src + et + "), " + zero + ", " + flag + et + ")"
 	}
 	if len(call.Args) == 2 {
 		v := fe.valueOf(call.Args[1], elem)
 		if et != "" { // valueOf made the value for the call alone
 			return "$rt.appendNewIn1<" + ts + ">(" + x + ", " + v + ", " + zero + ", " + flag + et + ")"
+		}
+		if !fe.pe.ownsArray(t) {
+			return "$rt.appendByteIn(" + x + ", " + v + ", " + flag + ")"
 		}
 		return "$rt.appendIn1<" + ts + ">(" + x + ", " + v + ", " + zero + ", " + flag + ")"
 	}
@@ -559,10 +569,7 @@ func (fe *funcEmitter) inPlace(e ast.Expr, t types.Type, x, flag string) string 
 		}
 		vals += fe.valueOf(a, elem)
 	}
-	if et != "" {
-		return "$rt.appendNewIn<" + ts + ">(" + x + ", [" + vals + "], " + zero + ", " + flag + et + ")"
-	}
-	return "$rt.appendIn<" + ts + ">(" + x + ", [" + vals + "], " + zero + ", " + flag + ")"
+	return "$rt.appendIn<" + ts + ">(" + x + ", [" + vals + "], " + zero + ", " + flag + et + ")"
 }
 
 // ownedResets clears the flags of the variables and fields s assigns
@@ -827,7 +834,7 @@ func (pe *pkgEmitter) fieldOwnership() *ownedFields {
 		}
 	}
 	for _, s := range shares {
-		if used[fieldOfSel(s)] && pe.holdsObjects(info.TypeOf(s)) {
+		if used[fieldOfSel(s)] && pe.ownsArray(info.TypeOf(s)) {
 			o.shares[s] = true
 		}
 	}
@@ -938,7 +945,6 @@ func (fe *funcEmitter) ownedFieldAppend(s *ast.AssignStmt, m string) bool {
 	}
 	obj, prop := fe.fieldBase(sel)
 	x, flag := obj+"."+prop, obj+"."+prop+"$own"
-	fe.w.ln("%s%s = %s%s;", m, x, fe.mark(ast.Unparen(s.Rhs[0])), fe.inPlace(s.Rhs[0], fe.info.TypeOf(sel), x, flag))
-	fe.w.ln("%s = %s;", flag, fe.nowOwned(s.Rhs[0], fe.info.TypeOf(sel), flag))
+	fe.inPlaceStmt(m, x, flag, s.Rhs[0], fe.info.TypeOf(sel))
 	return true
 }
