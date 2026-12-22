@@ -41,6 +41,7 @@ var covered = map[string]bool{
 	"RegexpJS":       true, "RegexpOnlyJS": true,
 	"JSONv2": true, "jsonLeftOut": true,
 	"HTTPDialers": true, "FieldLeftOut": true,
+	"protoUse": true, "protoLeftOut": true,
 	"cloned": true, "HasClone": true, "SyncClone": true, "CallBlocksIn": true,
 	"ShareArgs":    true,
 	"ReturnsLocal": true,

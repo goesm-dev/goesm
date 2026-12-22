@@ -5,6 +5,7 @@ import (
 	"go/constant"
 	"go/token"
 	"go/types"
+	"maps"
 	"slices"
 	"strings"
 
@@ -137,6 +138,7 @@ func (p *Program) reach() {
 			left[name] = true
 		}
 	}
+	maps.Copy(left, p.protoLeftOut())
 	p.reachFrom(left)
 	if !p.regexpGo && len(p.regexpPatterns) > 0 {
 		for name := range regexpLeftOut {

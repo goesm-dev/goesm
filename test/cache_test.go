@@ -89,6 +89,8 @@ func TestModuleCache(t *testing.T) {
 		{testdata("programs"), "./linkname"},
 		{testdata("programs"), "./condwait"},
 		{testdata("example"), "./main"},
+		{testdata("usecases"), "./libs/protocoders"},
+		{testdata("usecases"), "./libs/protoopaque"}, // which uses others of the protobuf runtime
 	}
 	for _, f := range fixtures {
 		t.Run(filepath.Base(f.pattern), func(t *testing.T) {

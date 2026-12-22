@@ -1,5 +1,5 @@
 // Package protofill fills and prints messages for the programs that test the
-// protobuf runtime (protokinds, protoext, protoopaque and protodynamic).
+// protobuf runtime (protocoders, protoext, protoopaque and protodynamic).
 package protofill
 
 import (

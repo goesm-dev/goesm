@@ -1,0 +1,135 @@
+// Fields of every kind and shape, for libs/protocoders.
+syntax = "proto3";
+
+package coders.v1;
+
+option go_package = "usecases/gen/coders/v1;codersv1";
+
+enum Color {
+  COLOR_UNSPECIFIED = 0;
+  COLOR_RED = 1;
+  COLOR_BLUE = -2;
+}
+
+message Item {
+  string name = 1;
+}
+
+message Singular {
+  bool f_bool = 1;
+  Color f_enum = 2;
+  int32 f_int32 = 3;
+  sint32 f_sint32 = 4;
+  uint32 f_uint32 = 5;
+  int64 f_int64 = 6;
+  sint64 f_sint64 = 7;
+  uint64 f_uint64 = 8;
+  sfixed32 f_sfixed32 = 9;
+  fixed32 f_fixed32 = 10;
+  float f_float = 11;
+  sfixed64 f_sfixed64 = 12;
+  fixed64 f_fixed64 = 13;
+  double f_double = 14;
+  string f_string = 15;
+  bytes f_bytes = 16;
+  Item f_message = 17;
+}
+
+message Optional {
+  optional bool f_bool = 1;
+  optional Color f_enum = 2;
+  optional int32 f_int32 = 3;
+  optional sint32 f_sint32 = 4;
+  optional uint32 f_uint32 = 5;
+  optional int64 f_int64 = 6;
+  optional sint64 f_sint64 = 7;
+  optional uint64 f_uint64 = 8;
+  optional sfixed32 f_sfixed32 = 9;
+  optional fixed32 f_fixed32 = 10;
+  optional float f_float = 11;
+  optional sfixed64 f_sfixed64 = 12;
+  optional fixed64 f_fixed64 = 13;
+  optional double f_double = 14;
+  optional string f_string = 15;
+  optional bytes f_bytes = 16;
+  optional Item f_message = 17;
+}
+
+message Repeated {
+  repeated bool f_bool = 1;
+  repeated Color f_enum = 2;
+  repeated int32 f_int32 = 3;
+  repeated sint32 f_sint32 = 4;
+  repeated uint32 f_uint32 = 5;
+  repeated int64 f_int64 = 6;
+  repeated sint64 f_sint64 = 7;
+  repeated uint64 f_uint64 = 8;
+  repeated sfixed32 f_sfixed32 = 9;
+  repeated fixed32 f_fixed32 = 10;
+  repeated float f_float = 11;
+  repeated sfixed64 f_sfixed64 = 12;
+  repeated fixed64 f_fixed64 = 13;
+  repeated double f_double = 14;
+  repeated string f_string = 15;
+  repeated bytes f_bytes = 16;
+  repeated Item f_message = 17;
+}
+
+message Unpacked {
+  repeated bool f_bool = 1 [packed = false];
+  repeated Color f_enum = 2 [packed = false];
+  repeated int32 f_int32 = 3 [packed = false];
+  repeated sint32 f_sint32 = 4 [packed = false];
+  repeated uint32 f_uint32 = 5 [packed = false];
+  repeated int64 f_int64 = 6 [packed = false];
+  repeated sint64 f_sint64 = 7 [packed = false];
+  repeated uint64 f_uint64 = 8 [packed = false];
+  repeated sfixed32 f_sfixed32 = 9 [packed = false];
+  repeated fixed32 f_fixed32 = 10 [packed = false];
+  repeated float f_float = 11 [packed = false];
+  repeated sfixed64 f_sfixed64 = 12 [packed = false];
+  repeated fixed64 f_fixed64 = 13 [packed = false];
+  repeated double f_double = 14 [packed = false];
+}
+
+message Maps {
+  map<bool, bool> f_bool = 1;
+  map<int32, Color> f_enum = 2;
+  map<int32, int32> f_int32 = 3;
+  map<sint32, sint32> f_sint32 = 4;
+  map<uint32, uint32> f_uint32 = 5;
+  map<int64, int64> f_int64 = 6;
+  map<sint64, sint64> f_sint64 = 7;
+  map<uint64, uint64> f_uint64 = 8;
+  map<sfixed32, sfixed32> f_sfixed32 = 9;
+  map<fixed32, fixed32> f_fixed32 = 10;
+  map<string, float> f_float = 11;
+  map<sfixed64, sfixed64> f_sfixed64 = 12;
+  map<fixed64, fixed64> f_fixed64 = 13;
+  map<string, double> f_double = 14;
+  map<string, string> f_string = 15;
+  map<string, bytes> f_bytes = 16;
+  map<string, Item> f_message = 17;
+}
+
+message Oneof {
+  oneof value {
+    bool f_bool = 1;
+    Color f_enum = 2;
+    int32 f_int32 = 3;
+    sint32 f_sint32 = 4;
+    uint32 f_uint32 = 5;
+    int64 f_int64 = 6;
+    sint64 f_sint64 = 7;
+    uint64 f_uint64 = 8;
+    sfixed32 f_sfixed32 = 9;
+    fixed32 f_fixed32 = 10;
+    float f_float = 11;
+    sfixed64 f_sfixed64 = 12;
+    fixed64 f_fixed64 = 13;
+    double f_double = 14;
+    string f_string = 15;
+    bytes f_bytes = 16;
+    Item f_message = 17;
+  }
+}

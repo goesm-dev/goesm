@@ -183,6 +183,10 @@ func (p *Program) Facts() (digests map[*packages.Package][32]byte, ok bool) {
 		if pkg.PkgPath == "net/http" {
 			fmt.Fprintf(h, "httpDialers %v\n", p.HTTPDialers())
 		}
+		switch pkg.PkgPath {
+		case protoImplPath, protoLazyPath, protobufPath + "/proto":
+			fmt.Fprintf(h, "protoUse %v\n", p.protoUse())
+		}
 		if pkg.PkgPath == "regexp" {
 			pats := p.RegexpJS()
 			exprs := make([]string, 0, len(pats))

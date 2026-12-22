@@ -1,0 +1,91 @@
+// Extensions, groups, required fields and defaults of proto2.
+syntax = "proto2";
+
+package ext.v1;
+
+option go_package = "usecases/gen/ext/v1;extv1";
+
+enum Level {
+  LEVEL_LOW = 1;
+  LEVEL_HIGH = 5;
+}
+
+message Base {
+  required string id = 1;
+  optional int32 size = 2 [default = 7];
+  optional string note = 3 [default = "a,rep,b"];
+  optional group Part = 4 {
+    optional string name = 1;
+    repeated group Piece = 2 {
+      required sint64 weight = 1;
+    }
+  }
+  repeated group Row = 5 {
+    optional Level level = 1 [default = LEVEL_HIGH];
+  }
+  extensions 100 to 200;
+}
+
+message Leaf {
+  required string text = 1;
+  optional Base base = 2;
+}
+
+extend Base {
+  optional bool x_bool = 100;
+  optional Level x_enum = 101;
+  optional int32 x_int32 = 102;
+  optional sint32 x_sint32 = 103;
+  optional uint32 x_uint32 = 104;
+  optional int64 x_int64 = 105;
+  optional sint64 x_sint64 = 106;
+  optional uint64 x_uint64 = 107;
+  optional sfixed32 x_sfixed32 = 108;
+  optional fixed32 x_fixed32 = 109;
+  optional float x_float = 110;
+  optional sfixed64 x_sfixed64 = 111;
+  optional fixed64 x_fixed64 = 112;
+  optional double x_double = 113;
+  optional string x_string = 114 [default = "none"];
+  optional bytes x_bytes = 115;
+  optional Leaf x_message = 116;
+  optional group XGroup = 117 {
+    optional string g = 1;
+  }
+
+  repeated bool l_bool = 120;
+  repeated Level l_enum = 121;
+  repeated int32 l_int32 = 122;
+  repeated sint32 l_sint32 = 123;
+  repeated uint32 l_uint32 = 124;
+  repeated int64 l_int64 = 125;
+  repeated sint64 l_sint64 = 126;
+  repeated uint64 l_uint64 = 127;
+  repeated sfixed32 l_sfixed32 = 128;
+  repeated fixed32 l_fixed32 = 129;
+  repeated float l_float = 130;
+  repeated sfixed64 l_sfixed64 = 131;
+  repeated fixed64 l_fixed64 = 132;
+  repeated double l_double = 133;
+  repeated string l_string = 134;
+  repeated bytes l_bytes = 135;
+  repeated Leaf l_message = 136;
+  repeated group LGroup = 137 {
+    optional string g = 1;
+  }
+
+  repeated bool p_bool = 140 [packed = true];
+  repeated Level p_enum = 141 [packed = true];
+  repeated int32 p_int32 = 142 [packed = true];
+  repeated sint32 p_sint32 = 143 [packed = true];
+  repeated uint32 p_uint32 = 144 [packed = true];
+  repeated int64 p_int64 = 145 [packed = true];
+  repeated sint64 p_sint64 = 146 [packed = true];
+  repeated uint64 p_uint64 = 147 [packed = true];
+  repeated sfixed32 p_sfixed32 = 148 [packed = true];
+  repeated fixed32 p_fixed32 = 149 [packed = true];
+  repeated float p_float = 150 [packed = true];
+  repeated sfixed64 p_sfixed64 = 151 [packed = true];
+  repeated fixed64 p_fixed64 = 152 [packed = true];
+  repeated double p_double = 153 [packed = true];
+}
