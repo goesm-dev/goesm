@@ -442,7 +442,7 @@ func (p *Program) reachFrom(leftOut map[string]bool) {
 	// another name) of the types stored in interface values, as Go's linker
 	// assumes.
 	refer := func(b body, obj types.Object, name string, known bool) {
-		if b.pkg.PkgPath == "reflect" || !p.liveReflects.refer(p, b.pkg, obj, name, known) {
+		if b.pkg.PkgPath == "reflect" || !p.reflectRef(p.liveReflects, b.pkg, obj, name, known) {
 			return
 		}
 		stored.recheck()

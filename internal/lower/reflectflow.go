@@ -88,10 +88,10 @@ var typeReaders = map[string]bool{
 
 var typeMakers = map[string]bool{"net/rpc": true, "testing/quick": true}
 
-// refer adds what a reference to obj in package pkg lets the program do, and
-// reports whether that is more than before. name is the first argument of
-// the call of obj, if it is known at compile time.
-func (r *reflectUses) refer(p *Program, pkg *packages.Package, obj types.Object, name string, known bool) bool {
+// reflectRef adds to r what a reference to obj in package pkg lets the
+// program do, and reports whether that is more than before. name is the first
+// argument of the call of obj, if it is known at compile time.
+func (p *Program) reflectRef(r *reflectUses, pkg *packages.Package, obj types.Object, name string, known bool) bool {
 	more := false
 	set := func(b *bool, v bool) {
 		more = more || v && !*b
@@ -194,7 +194,7 @@ func (p *Program) findReflectUses() *reflectUses {
 				byName = true
 				continue
 			}
-			uses.refer(p, pkg, obj, "", false)
+			p.reflectRef(uses, pkg, obj, "", false)
 		}
 		if !byName {
 			continue
@@ -212,7 +212,7 @@ func (p *Program) findReflectUses() *reflectUses {
 				case *ast.Ident:
 					if n.Name == "MethodByName" {
 						name, ok := known[n]
-						uses.refer(p, pkg, info.Uses[n], name, ok)
+						p.reflectRef(uses, pkg, info.Uses[n], name, ok)
 					}
 				}
 				return true
