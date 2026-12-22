@@ -10,6 +10,7 @@ v0.0.1-beta.9 以降に `main` に入った変更です。差分は [v0.0.1-beta
 
 ### バンドルサイズ
 
+- `json.Compact`、`json.Indent`、`json.MarshalIndent` は、json v2 のエンコーダーではなく、encoding/json 自身の実装の小さな scanner で整形するようになりました。json v2 のエンコーダーは `encoding/json/jsontext` の全体を持ち込んでいました。JSON の整形だけをするプログラムは minify 後 228 KB から 49 KB (gzip で 62.6 KB から 16.1 KB、`TestBundleSize/jsonindent`) になり、整形は 1.2〜2.5 倍速くなります。connect-go のクライアントは冪等なリクエストの JSON を `Compact` で詰めるので、1 つの Connect サービスのクライアントも 1.29 MB から 1.21 MB (330 KB から 311 KB、`TestUseCaseWebClient`) になります。
 - protobuf のメッセージを使うプログラムは、protobuf のランタイムのうち、自分のメッセージが使う部分だけを持つようになりました。1 つの Connect サービスのクライアントは minify 後 1.51 MB から 1.29 MB (gzip で 365 KB から 330 KB、`TestUseCaseWebClient`)、1 つの Connect サービスを動かす Worker は 1.44 MB から 1.21 MB (349 KB から 314 KB、`TestUseCaseWorker`)、メッセージをデコードしてエンコードするプログラムは 780 KB から 542 KB (173 KB から 133 KB、`compare/protomsg`) になります。ランタイムはメッセージの種類を reflection で見分けるので、どのプログラムも、最初の protobuf API のメッセージとその descriptor を導くコード、opaque API、遅延してデコードする field、extension、`dynamicpb` のような別の実装のメッセージ、18 種類の kind の field (単独、optional、リスト、map、extension のそれぞれ) のコードを持っていました。goesm はこれらをプログラムの型と struct tag から探し、使っていないものを除きます (`internal/lower/protouse.go`)。
 - 標準エラー出力に書くだけのプログラムが、`internal/poll`、`syscall` のファイル、そのエラー文を伴う `os.File` を残さなくなりました。`http.Get` は minify 後 408 KB から 372 KB (gzip で 117.0 KB から 106.9 KB、`TestBundleSize/httpget`)、1 つの Connect サービスのクライアントは 1.54 MB から 1.50 MB (370 KB から 357 KB)、`log.Printf` と `fmt.Fprintf(os.Stderr, ...)` でログを書くパッケージは 162 KB から 119 KB (48.6 KB から 35.9 KB、`TestBundleSize/logs`) になります。
   - `log` パッケージの標準の logger は、`fmt.Println` が標準出力に書くのと同じく、ホストの標準エラー出力に直接書きます。`log.Writer()` は今までどおり `os.Stderr` を返します。`net/http` もこの logger でログを書きます。
@@ -93,6 +94,7 @@ v0.0.1-beta.9 以降に `main` に入った変更です。差分は [v0.0.1-beta
 
 ### 修正
 
+- `MarshalJSON` メソッドが不正な JSON を返したときのエラーが、Go と同じ文と offset になりました。Go が "after array value" と書くところで "after array element" と書き、`*json.SyntaxError` の `Offset` は、エンコーダーの出力の中の位置ではなく、メソッドの出力の中の位置でした (`testdata/programs/jsonformat`)。
 - protobuf の opaque API (Go での edition 2024 の標準) のメッセージのうち、メッセージの repeated field を持つものを、エンコード、デコード、マージ、比較できるようになりました。protobuf のランタイムは、この field の `*[]*T` が指すスライスを `[]pointer` として読みます。goesm はスライス自体を持つ field でしかこの読み方ができず、"unsafe pointer arithmetic on a pointer that does not point into a struct or array" という panic を起こしていました (`testdata/usecases/libs/protoopaque`。遅延してデコードする field も確かめています)。
 - `[]*T` の field を別の型として読むポインタ (protobuf の `(*[]pointer)(p)` など) は、`unsafe.Pointer` に戻したとき、その field のアドレスになります。以前は field のアドレスと比べると等しくならず、アドレスの計算は panic し、`*[]*T` に変換し直しても別の型のまま読んでいました (`testdata/programs/unsafeoffsets`)。
 - JavaScript が `any` 型の引数に渡すハンドルを、中の値の method を使って出力するようになりました。プログラム自身がハンドルの型の値を interface 型に変換していないと、fmt は `String` method を持つ型のフィールドを `&{0}` のように元の値のまま出力していました (`testdata/semantics/jspassback`)。
