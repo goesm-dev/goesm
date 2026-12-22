@@ -39,7 +39,8 @@ import (
 // jsBoundaryIfaces). A program that does neither, such as one that calls
 // strconv.Atoi and only compares the error with nil, leaves out
 // NumError's Error and the quoting and Unicode tables it needs. A program
-// that enumerates methods by reflection may call any exported method.
+// that enumerates methods by reflection may call any exported method of the
+// types whose values reflection may get (storedflow.go).
 
 // Reachable code also decides whether regexp/syntax needs the tables of
 // package unicode's categories and scripts, which take a third of a
@@ -158,6 +159,7 @@ func (p *Program) reachFrom(leftOut map[string]bool) {
 	p.reachedInits = map[*types.Func]bool{}
 	p.effectsOnce.Do(p.findEffects)
 	p.printedMethods = map[*types.Func]bool{}
+	p.reflectedMethods = map[*types.Func]bool{}
 	p.unicodeClasses, p.regexpGo = false, false
 	p.reachedFuncs = map[string]bool{}
 	p.reachedBodies = map[*types.Func]bool{}
@@ -173,6 +175,31 @@ func (p *Program) reachFrom(leftOut map[string]bool) {
 	decls := map[*types.Func]body{}
 	byName := map[string][]*types.Func{} // concrete methods with bodies
 	var queue []body
+	var use func(fn *types.Func)
+	// The types stored in interface values by reachable code, and what
+	// reflection reaches from them: an interface call reaches only the
+	// methods of the first, and reflection those of the second.
+	stored := func(fn *types.Func) {
+		fn = fn.Origin()
+		if p.storedMethods[fn] {
+			return
+		}
+		p.storedMethods[fn] = true
+		if _, ok := decls[fn]; ok && matchMethod(p.calledMethods[fn.Name()], fn) {
+			use(fn)
+		}
+	}
+	flow := p.newStoredFlow(stored, func(fn *types.Func) {
+		stored(fn)
+		fn = fn.Origin()
+		if p.reflectedMethods[fn] {
+			return
+		}
+		p.reflectedMethods[fn] = true
+		if _, ok := decls[fn]; ok && p.reflected(fn) {
+			use(fn)
+		}
+	})
 	// Package variables whose initializers have no effect are reached when
 	// reachable code uses them, init functions that only assign package
 	// variables when it uses one of those (effects.go). The initializers of
@@ -182,11 +209,6 @@ func (p *Program) reachFrom(leftOut map[string]bool) {
 	lazyVars := map[*types.Var]body{}
 	initsOf := map[*types.Var][]*types.Func{}
 	initBodies := map[*types.Func]body{}
-	type typeDecl struct {
-		d    *ast.GenDecl
-		info *types.Info
-	}
-	var typeDecls []typeDecl
 	for _, pkg := range p.Pkgs {
 		root := p.Entries[pkg.PkgPath] || len(p.Entries) == 0 && !p.std[pkg] && !p.Deps[pkg]
 		for _, in := range pkg.TypesInfo.InitOrder {
@@ -201,10 +223,13 @@ func (p *Program) reachFrom(leftOut map[string]bool) {
 			for _, d := range f.Decls {
 				switch d := d.(type) {
 				case *ast.FuncDecl:
+					fn, _ := pkg.TypesInfo.Defs[d.Name].(*types.Func)
+					if fn != nil {
+						flow.declare(fn, d.Body == nil)
+					}
 					if d.Body == nil {
 						continue
 					}
-					fn, _ := pkg.TypesInfo.Defs[d.Name].(*types.Func)
 					b := body{d.Body, pkg.TypesInfo, pkg, nil, nil, fn}
 					if fn != nil {
 						b.sig = fn.Signature()
@@ -226,10 +251,6 @@ func (p *Program) reachFrom(leftOut map[string]bool) {
 					decls[fn] = b
 					if d.Recv != nil {
 						byName[fn.Name()] = append(byName[fn.Name()], fn)
-					}
-				case *ast.GenDecl:
-					if d.Tok == token.VAR || d.Tok == token.TYPE {
-						typeDecls = append(typeDecls, typeDecl{d, pkg.TypesInfo})
 					}
 				}
 			}
@@ -255,13 +276,17 @@ func (p *Program) reachFrom(leftOut map[string]bool) {
 	seen := map[*types.Func]bool{}
 	callsValue := func(t types.Type) {} // set below
 	p.linkProvides = map[*types.Func]string{}
-	var use func(fn *types.Func)
 	use = func(fn *types.Func) {
 		fn = fn.Origin()
 		if target := p.linkTargets[fn]; target != nil {
 			if _, ok := p.linkProvides[target]; !ok {
 				p.linkProvides[target] = p.linkProvidesAll[target]
 				use(target)
+			}
+			if a, b := fn.Signature(), target.Signature(); !types.Identical(stripRecv(a), stripRecv(b)) {
+				for _, t := range []*types.Tuple{a.Params(), a.Results(), b.Params(), b.Results()} {
+					flow.retype(t)
+				}
 			}
 		}
 		if !leftOut[fn.FullName()] {
@@ -318,49 +343,11 @@ func (p *Program) reachFrom(leftOut map[string]bool) {
 	if p.jsBoundaryIfaces() {
 		runtimeCall()
 	}
-	// The types stored in interface values by reachable code (and what
-	// reflection reaches from them): an interface call reaches only their
-	// methods.
-	stored := p.newIfaceTypes(p.liveReflects, func(t types.Type, fn *types.Func) {
-		fn = fn.Origin()
-		if p.storedMethods[fn] {
-			return
-		}
-		p.storedMethods[fn] = true
-		if _, ok := decls[fn]; ok && (matchMethod(p.calledMethods[fn.Name()], fn) || p.reflected(fn)) {
-			use(fn)
-		}
-	})
 	recheckFields := func() {} // set below
-	stored.structs = func(t *types.Struct) {
+	flow.walk.structs = func(t *types.Struct) {
 		if !p.liveReflects.methods && funcValueField(t) {
 			p.liveReflects.methods = true
 			recheckFields()
-		}
-	}
-	// The instantiations in the types of package variables and in type
-	// declarations.
-	for _, td := range typeDecls {
-		info := td.info
-		for _, spec := range td.d.Specs {
-			var t ast.Expr
-			switch spec := spec.(type) {
-			case *ast.TypeSpec:
-				t = spec.Type
-			case *ast.ValueSpec:
-				t = spec.Type
-			}
-			if t == nil {
-				continue
-			}
-			ast.Inspect(t, func(n ast.Node) bool {
-				if id, ok := n.(*ast.Ident); ok {
-					if inst, ok := info.Instances[id]; ok {
-						stored.addInst(inst)
-					}
-				}
-				return true
-			})
 		}
 	}
 	for _, pkg := range p.Pkgs {
@@ -374,6 +361,14 @@ func (p *Program) reachFrom(leftOut map[string]bool) {
 	}
 	for fn := range p.anyHandleMethods() {
 		use(fn)
+	}
+	// JavaScript passes the handles, and the interface values that Go gave
+	// it, wherever Go takes an interface value.
+	for _, t := range p.abi.boxes {
+		flow.store(t, flow.any)
+	}
+	for _, t := range p.abi.ifaces {
+		flow.conv(t, types.Universe.Lookup("any").Type())
 	}
 
 	// A declared function stored in a function field of a standard
@@ -427,19 +422,26 @@ func (p *Program) reachFrom(leftOut map[string]bool) {
 	}
 	// Reflection calls methods by name (MethodByName with a name known at
 	// compile time) or any exported method (Method, MethodByName with
-	// another name) of the types stored in interface values, as Go's linker
-	// assumes.
+	// another name) of the types whose values it may get. Go's linker
+	// assumes so for all types stored in interface values.
 	refer := func(b body, obj types.Object, name string, known, method bool) {
 		if b.pkg.PkgPath == "reflect" || !p.reflectRef(p.liveReflects, b.pkg, obj, name, known, method) {
 			return
 		}
-		stored.recheck()
+		if p.liveReflects.used {
+			flow.reflect(flow.any)
+		}
+		if r := p.liveReflects; r.newAt || r.unsafePtrs || r.uintPtrs {
+			flow.flow(flow.other, flow.any)
+			flow.flow(flow.any, flow.other)
+		}
+		flow.walk.recheck()
 		for n, fns := range byName {
 			if !p.liveReflects.lookups.has(n) {
 				continue
 			}
 			for _, fn := range fns {
-				if fn.Exported() && p.storedMethods[fn] {
+				if p.reflected(fn) {
 					use(fn)
 				}
 			}
@@ -459,15 +461,15 @@ func (p *Program) reachFrom(leftOut map[string]bool) {
 		} else if b.lhs != nil {
 			p.reachedVarInits[b.node] = true
 		}
-		p.findConversions(b.info, b.node, b.sig, stored.conv)
+		p.findConversions(b.info, b.node, b.sig, flow.conv)
 		if e, ok := b.node.(ast.Expr); ok && b.lhs != nil {
 			// The initializer's value is assigned to the variables.
 			if t, ok := b.info.TypeOf(e).(*types.Tuple); ok {
 				for i := 0; i < t.Len() && i < len(b.lhs); i++ {
-					stored.conv(t.At(i).Type(), b.lhs[i].Type())
+					flow.conv(t.At(i).Type(), b.lhs[i].Type())
 				}
 			} else if len(b.lhs) == 1 {
-				stored.conv(b.info.TypeOf(e), b.lhs[0].Type())
+				flow.conv(b.info.TypeOf(e), b.lhs[0].Type())
 			}
 		}
 		assigned := map[ast.Expr]bool{} // the fields assigned, which are not read
@@ -482,12 +484,41 @@ func (p *Program) reachFrom(leftOut map[string]bool) {
 					assigned[ast.Unparen(l)] = true
 				}
 			case *ast.SelectorExpr:
-				if sel, ok := b.info.Selections[n]; ok && sel.Kind() == types.FieldVal && !assigned[n] {
+				sel, ok := b.info.Selections[n]
+				if ok && sel.Kind() == types.FieldVal && !assigned[n] {
 					liveField(p.fieldVar(sel.Obj().(*types.Var)))
 				}
+				if ok && isTypeParam(sel.Recv()) {
+					flow.call(sel.Recv())
+				}
+			case *ast.TypeAssertExpr:
+				if n.Type != nil { // not x.(type)
+					flow.conv(b.info.TypeOf(n.X), b.info.TypeOf(n.Type))
+				}
+			case *ast.TypeSwitchStmt:
+				var x ast.Expr
+				switch s := n.Assign.(type) {
+				case *ast.ExprStmt:
+					x = s.X
+				case *ast.AssignStmt:
+					x = s.Rhs[0]
+				}
+				x = ast.Unparen(x).(*ast.TypeAssertExpr).X
+				for _, c := range n.Body.List {
+					for _, e := range c.(*ast.CaseClause).List {
+						if b.info.Types[e].IsType() { // not nil
+							flow.conv(b.info.TypeOf(x), b.info.TypeOf(e))
+						}
+					}
+				}
 			case *ast.CallExpr:
-				if _, static := typeutil.Callee(b.info, n).(*types.Func); !static && b.info.Types[ast.Unparen(n.Fun)].IsValue() {
-					callsValue(b.info.TypeOf(n.Fun))
+				if tv := b.info.Types[ast.Unparen(n.Fun)]; tv.IsType() {
+					if src := b.info.TypeOf(n.Args[0]); !typedPointers[b.pkg.PkgPath] && isUnsafePointer(under(tv.Type)) != isUnsafePointer(under(src)) {
+						flow.retype(src)
+						flow.retype(tv.Type)
+					}
+				} else if _, static := typeutil.Callee(b.info, n).(*types.Func); !static && tv.IsValue() {
+					callsValue(tv.Type)
 				}
 			case *ast.RangeStmt:
 				callsValue(b.info.TypeOf(n.X))
@@ -547,9 +578,6 @@ func (p *Program) reachFrom(leftOut map[string]bool) {
 			if !ok {
 				return true
 			}
-			if inst, ok := b.info.Instances[id]; ok {
-				stored.addInst(inst)
-			}
 			name, known := knownPattern[id]
 			refer(b, b.info.Uses[id], name, known, methodCalls[id])
 			if v, ok := b.info.Uses[id].(*types.Var); ok && isPkgVar(v) {
@@ -560,6 +588,7 @@ func (p *Program) reachFrom(leftOut map[string]bool) {
 			if !ok {
 				return true
 			}
+			flow.instance(fn, append(recvTypeArgs(fn), typeList(b.info.Instances[id].TypeArgs)...))
 			// regexp's own calls pass on its callers' patterns.
 			if patternFuncs[fn.FullName()] && !constPattern[id] && b.pkg.PkgPath != "regexp" && b.pkg.PkgPath != "regexp/syntax" {
 				p.unicodeClasses = true
@@ -621,8 +650,8 @@ func (p *Program) reachFrom(leftOut map[string]bool) {
 // error the runtime makes of a JavaScript exception (jsabi.ts), and of the
 // handles that reach JavaScript, which converts them to the interface type
 // of a parameter it passes them for; reachFrom adds those of the types that
-// reachable code converts to an interface type (with the type arguments of
-// instantiations and what reflection reaches from those). An interface call
+// reachable code converts to an interface type, and of those that reflection
+// reaches from there (storedflow.go). An interface call
 // cannot reach the method of any other type, as Go's linker prunes the
 // methods of types never converted: a program that calls some String method
 // keeps time.Time's only if it puts a Time in an interface value.

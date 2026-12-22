@@ -20,8 +20,8 @@ import "go/types"
 // method of the program's own interface with the signature of Method or
 // MethodByName) lists every exported method, as Go's linker does; reachable
 // code calling them (reach.go) keeps the functions of the exported methods
-// of the types stored in interface values, or only of those of the names
-// it passes to MethodByName as constants.
+// of the types whose values reflection may get (storedflow.go), or only of
+// those of the names it passes to MethodByName as constants.
 //
 // A method that an interface has but that the program never calls through
 // one (CalledMethod, reach.go), such as the Dump method of every node of a
@@ -131,15 +131,15 @@ func matchMethod(ms []ifaceMethod, fn *types.Func) bool {
 // CalledMethod reports whether method fn, listed in method tables
 // (DynMethod), may be called through them: whether the program calls an
 // interface method that it implements, and stores a type with the method
-// in an interface value. A method left out has an entry
-// without its function.
+// in an interface value, or may call it by reflection. A method left out
+// has an entry without its function.
 func (p *Program) CalledMethod(fn *types.Func) bool {
 	fn = fn.Origin()
 	if p.anyHandleMethods()[fn] {
 		return true
 	}
 	p.reachOnce.Do(p.reach)
-	return p.printedMethods[fn] || p.storedMethods[fn] && (matchMethod(p.calledMethods[fn.Name()], fn) || p.reflected(fn))
+	return p.printedMethods[fn] || p.storedMethods[fn] && matchMethod(p.calledMethods[fn.Name()], fn) || p.reflected(fn)
 }
 
 // StoredType reports whether reachable code may store a value of type T
@@ -161,9 +161,9 @@ func (p *Program) StoredType(T types.Type) bool {
 }
 
 // reflected reports whether reachable code may call method fn by
-// reflection (reach.go), if its type is stored in an interface value.
+// reflection (reach.go).
 func (p *Program) reflected(fn *types.Func) bool {
-	return fn.Exported() && p.liveReflects.lookups.has(fn.Name())
+	return p.reflectedMethods[fn] && fn.Exported() && p.liveReflects.lookups.has(fn.Name())
 }
 
 type ifaceMethod struct {

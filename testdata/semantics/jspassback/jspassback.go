@@ -4,6 +4,7 @@
 package jspassback
 
 import (
+	"fmt"
 	"io"
 	"time"
 
@@ -144,3 +145,35 @@ var Holder = &holder{}
 
 // HasHolder keeps Holder in the program.
 func HasHolder() bool { return Holder != nil }
+
+// Shown is the type of a handle whose field only fmt gets to, in Show: no Go
+// code converts it to an interface type.
+type Shown struct{ Part shownPart }
+
+type shownPart int
+
+func (shownPart) String() string { return "shown" }
+
+// Close makes a *Shown a handle.
+func (*Shown) Close() {}
+
+// NewShown returns a Shown.
+func NewShown() *Shown { return &Shown{} }
+
+// Keeper is an interface whose values no Go code converts to another
+// interface type.
+type Keeper interface{ Keep() }
+
+type kept struct{ Part keptPart }
+
+func (*kept) Keep() {}
+
+type keptPart int
+
+func (keptPart) String() string { return "kept" }
+
+// NewKeeper returns a Keeper.
+func NewKeeper() Keeper { return &kept{} }
+
+// Show prints x, which JavaScript passes.
+func Show(x any) string { return fmt.Sprint(x) }
