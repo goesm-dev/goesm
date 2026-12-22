@@ -48,14 +48,23 @@ func Split(mods []*lower.Module, entries []string) ([]*lower.Module, error) {
 	if len(entries) < 2 {
 		return mods, nil
 	}
-	return split(mods, entries, chunkCost, nil)
+	p, err := newProgram(mods, entries)
+	if err != nil {
+		return nil, err
+	}
+	return p.split(chunkCost)
 }
 
 // SplitAtRandom is Split for a program that has n more entries, each of
 // which uses some of its declarations chosen at random, and in which a chunk
 // costs little: goesm's tests run their programs divided this way.
 func SplitAtRandom(mods []*lower.Module, entries []string, n int, seed uint64) ([]*lower.Module, error) {
-	return split(mods, entries, 100, func(p *program) { markAtRandom(p, n, seed) })
+	p, err := newProgram(mods, entries)
+	if err != nil {
+		return nil, err
+	}
+	markAtRandom(p, n, seed)
+	return p.split(100)
 }
 
 func markAtRandom(p *program, n int, seed uint64) {
@@ -75,9 +84,8 @@ func markAtRandom(p *program, n int, seed uint64) {
 	}
 }
 
-// split divides the modules, for a cost of a chunk (merge), after more has
-// marked what further entries use.
-func split(mods []*lower.Module, entries []string, cost int, more func(*program)) ([]*lower.Module, error) {
+// newProgram parses the modules and marks what the entries use.
+func newProgram(mods []*lower.Module, entries []string) (*program, error) {
 	p := &program{mods: map[string]*module{}, entries: entries}
 	for _, lm := range mods {
 		m, err := parse(lm)
@@ -96,9 +104,12 @@ func split(mods []*lower.Module, entries []string, cost int, more func(*program)
 	for _, e := range entries {
 		p.markEntry(p.mods[e])
 	}
-	if more != nil {
-		more(p)
-	}
+	return p, nil
+}
+
+// split divides the modules between the entries, for a cost of a chunk
+// (merge).
+func (p *program) split(cost int) ([]*lower.Module, error) {
 	p.merge(cost)
 	for _, m := range p.order {
 		p.divide(m)

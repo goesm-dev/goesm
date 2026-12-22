@@ -1,9 +1,9 @@
-Each two of three pages share something in package app/lib or app/state that
+Each two of three pages share something in package app/lib or app/text that
 the third one does not use. A chunk with Small and helper, which it needs,
 would cost pages one and two more than they cost page three: they go to the
 part of what all pages use, and Hit with them, which assigns a variable Small
-reads. Large is too large for that, and Count stays although it is small, as
-page one does not initialize app/state.
+reads. Large is too large for that, and Dot stays although it is small, as
+app/text has no part for all pages.
 entries: app/one app/two app/three
 cost: 200
 
@@ -32,44 +32,48 @@ function All(): string {
   return "all";
 }
 export { Hit, Small, Large, All };
--- in/app/state.ts --
+-- in/app/text.ts --
 // goesm header
 import * as $rt from "../@goesm/runtime/index.ts";
-let count: number = $rt.now();
-function Count(): number {
-  return count;
+function Dot(): string {
+  return ".";
 }
-export { Count };
+function Dash(): string {
+  return "-";
+}
+export { Dot, Dash };
 -- in/app/one.ts --
 // goesm header
 import * as $rt from "../@goesm/runtime/index.ts";
 import "./lib.ts";
+import "./text.ts";
 import * as lib from "./lib.ts";
+import * as text from "./text.ts";
 function One(): void {
   lib.Hit();
-  $rt.print(lib.All() + lib.Small() + lib.Large("x"));
+  $rt.print(lib.All() + lib.Small() + lib.Large("x") + text.Dash());
 }
 export { One };
 -- in/app/two.ts --
 // goesm header
 import * as $rt from "../@goesm/runtime/index.ts";
 import "./lib.ts";
-import "./state.ts";
+import "./text.ts";
 import * as lib from "./lib.ts";
-import * as state from "./state.ts";
+import * as text from "./text.ts";
 function Two(): void {
-  $rt.print(lib.All() + lib.Small() + state.Count());
+  $rt.print(lib.All() + lib.Small() + text.Dot());
 }
 export { Two };
 -- in/app/three.ts --
 // goesm header
 import * as $rt from "../@goesm/runtime/index.ts";
 import "./lib.ts";
-import "./state.ts";
+import "./text.ts";
 import * as lib from "./lib.ts";
-import * as state from "./state.ts";
+import * as text from "./text.ts";
 function Three(): void {
-  $rt.print(lib.All() + lib.Large("x") + state.Count());
+  $rt.print(lib.All() + lib.Large("x") + text.Dot() + text.Dash());
 }
 export { Three };
 -- out/app/lib.ts --
@@ -99,42 +103,46 @@ function Large(s: string): string {
   return e;
 }
 export { Large };
--- out/app/state.ts --
+-- out/app/text.ts --
 // goesm header
-import * as $rt from "../@goesm/runtime/index.ts";
-let count: number = $rt.now();
-function Count(): number {
-  return count;
+function Dot(): string {
+  return ".";
 }
-export { Count };
+export { Dot };
+-- out/app/text$1.ts --
+// goesm header
+function Dash(): string {
+  return "-";
+}
+export { Dash };
 -- out/app/one.ts --
 // goesm header
 import * as $rt from "../@goesm/runtime/index.ts";
 import * as lib from "./lib.ts";
 import * as lib$1 from "./lib$1.ts";
+import * as text$1 from "./text$1.ts";
 function One(): void {
   lib.Hit();
-  $rt.print(lib.All() + lib.Small() + lib$1.Large("x"));
+  $rt.print(lib.All() + lib.Small() + lib$1.Large("x") + text$1.Dash());
 }
 export { One };
 -- out/app/two.ts --
 // goesm header
 import * as $rt from "../@goesm/runtime/index.ts";
-import "./state.ts";
 import * as lib from "./lib.ts";
-import * as state from "./state.ts";
+import * as text from "./text.ts";
 function Two(): void {
-  $rt.print(lib.All() + lib.Small() + state.Count());
+  $rt.print(lib.All() + lib.Small() + text.Dot());
 }
 export { Two };
 -- out/app/three.ts --
 // goesm header
 import * as $rt from "../@goesm/runtime/index.ts";
-import "./state.ts";
 import * as lib from "./lib.ts";
 import * as lib$1 from "./lib$1.ts";
-import * as state from "./state.ts";
+import * as text from "./text.ts";
+import * as text$1 from "./text$1.ts";
 function Three(): void {
-  $rt.print(lib.All() + lib$1.Large("x") + state.Count());
+  $rt.print(lib.All() + lib$1.Large("x") + text.Dot() + text$1.Dash());
 }
 export { Three };

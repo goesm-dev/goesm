@@ -2,35 +2,44 @@ package parts
 
 import (
 	"cmp"
+	"maps"
 	"slices"
 )
 
 // chunkCost is what one more chunk costs an entry that loads it, in bytes of
-// TypeScript: a request, the imports and exports that connect it with the
-// others, and a compressor that starts over.
+// TypeScript: a request, the names it imports from the others, and a
+// compressor that starts over.
 const chunkCost = 4000
 
 // merge gives small sets of entries up for larger ones. A bundler makes a
 // chunk of what exactly the same entries use, and in a program with many
 // entries most of these sets share only a few small declarations. merge
-// lets all entries of a set that contains a small one load its statements,
-// with what these need, where that costs them less than the chunk costs
-// (cost) the entries of the small set.
-func (p *program) merge(cost int) {
+// moves the statements of such a set to parts of their packages that more
+// entries use, with what they need, if loading them costs the other entries
+// less than a chunk of their own costs (cost) the entries of the set. It
+// returns how much less all entries load then, counted with their chunks.
+//
+// A statement moves only to a part that its package has without it. In a
+// part of its own, the same modules as before would import it, and the
+// bundler would leave it in their chunk. And as the entries that use the
+// part initialize the package and the ones it imports, they initialize none
+// in addition with what the statement needs.
+func (p *program) merge(cost int) (saved int) {
 	m := &merger{cost: cost, groups: map[string]*group{}}
 	for _, mod := range p.order {
 		for _, s := range mod.stmts {
 			if s.entries.len() > 0 {
-				m.move(s, s.entries)
+				m.group(s.entries).add(s)
 			}
 		}
 	}
-	for again := true; again; {
-		again = false
-		for _, g := range m.sorted() {
-			if g.n > 0 && m.mergeGroup(g) {
-				again = true
-			}
+	for {
+		before := saved
+		for _, g := range slices.SortedFunc(maps.Values(m.groups), smaller) {
+			saved += m.dissolve(g)
+		}
+		if saved == before {
+			return saved
 		}
 	}
 }
@@ -40,118 +49,146 @@ type merger struct {
 	groups map[string]*group // by set.key
 }
 
-// group is what the same entries use.
+// group is what the same entries use, in all packages.
 type group struct {
 	key     string
 	entries set
-	stmts   []*stmt // those whose group is another one now are not in it any more
-	n, size int     // of the statements in it, and their bytes
+	stmts   []*stmt
+	size    int // of the statements
 }
 
-// sorted returns the groups, the smallest first.
-func (m *merger) sorted() []*group {
-	var gs []*group
-	for _, g := range m.groups {
-		if g.n > 0 {
-			gs = append(gs, g)
-		}
-	}
-	slices.SortFunc(gs, func(a, b *group) int {
-		return cmp.Or(cmp.Compare(a.size, b.size), cmp.Compare(a.key, b.key))
-	})
-	return gs
+func smaller(a, b *group) int {
+	return cmp.Or(cmp.Compare(a.size, b.size), cmp.Compare(a.key, b.key))
 }
 
-// move puts s in the group of entries.
-func (m *merger) move(s *stmt, entries set) {
-	if g := s.group; g != nil {
-		g.n--
-		g.size -= s.end - s.start
-	}
+func (m *merger) group(entries set) *group {
 	k := entries.key()
-	g := m.groups[k]
-	if g == nil {
-		g = &group{key: k, entries: entries}
-		m.groups[k] = g
+	if m.groups[k] == nil {
+		m.groups[k] = &group{key: k, entries: entries}
 	}
+	return m.groups[k]
+}
+
+func (g *group) add(s *stmt) {
 	g.stmts = append(g.stmts, s)
-	g.n++
-	g.size += s.end - s.start
-	s.group, s.entries = g, entries
+	g.size += s.size()
+	s.group, s.entries = g, g.entries
 }
 
-// mergeGroup merges g with the group with which that saves the most, if
-// there is one, and reports whether it did.
-func (m *merger) mergeGroup(g *group) bool {
-	var best []*stmt
-	var with set
-	most := 0
-	limit := g.entries.len() * m.cost
-	for _, to := range m.sorted() {
-		if to == g || g.entries.minus(to.entries) > 0 || to.entries.minus(g.entries)*g.size > limit {
-			continue
-		}
-		if stmts, saved := m.raise(g, to.entries, limit); saved > most {
-			best, with, most = stmts, to.entries, saved
-		}
-	}
-	for _, s := range best {
-		m.move(s, s.entries.union(with))
-	}
-	return most > 0
-}
+func (s *stmt) size() int { return s.end - s.start }
 
-// raise returns the statements that the entries of to load in addition if
-// they use those of g, and what that saves: nothing if it is more than limit,
-// or if one of the entries would initialize a package that it does not
-// initialize without it.
-func (m *merger) raise(g *group, to set, limit int) (stmts []*stmt, saved int) {
-	var queue []*stmt
-	seen := map[*stmt]bool{}
-	add := func(ss []*stmt) {
-		for _, s := range ss {
-			if !seen[s] {
-				seen[s] = true
-				queue = append(queue, s)
+// dissolve moves the statements of g to other parts of their packages, if
+// that saves something, and returns how much.
+func (m *merger) dissolve(g *group) (saved int) {
+	var mods []*module
+	stmts := map[*module][]*stmt{}
+	for _, s := range g.stmts {
+		if stmts[s.mod] == nil {
+			mods = append(mods, s.mod)
+		}
+		stmts[s.mod] = append(stmts[s.mod], s)
+	}
+	moves := &moves{m: m, to: map[*stmt]*group{}}
+	for _, mod := range mods {
+		// The part in which they cost the least.
+		var best []*stmt
+		var to *group
+		least := g.entries.len()*m.cost - moves.loaded
+		seen := map[*group]bool{g: true, nil: true}
+		for _, s := range mod.stmts {
+			if seen[s.group] {
+				continue
+			}
+			seen[s.group] = true
+			if g.entries.minus(s.group.entries) > 0 {
+				continue
+			}
+			if more, n := moves.need(stmts[mod], s.group.entries, least); n < least {
+				best, to, least = more, s.group, n
 			}
 		}
+		if to == nil {
+			return 0
+		}
+		moves.add(best, to.entries)
 	}
-	for _, s := range g.stmts {
-		if s.group == g {
-			add([]*stmt{s})
+
+	// The chunks that vanish and those that have to be made.
+	saved = -moves.loaded
+	change := map[*group]int{}
+	for _, s := range moves.stmts {
+		change[s.group]--
+		change[moves.to[s]]++
+	}
+	for g, n := range change {
+		if n < 0 && len(g.stmts)+n == 0 {
+			saved += g.entries.len() * m.cost
+		}
+		if n > 0 && len(g.stmts) == 0 {
+			saved -= g.entries.len() * m.cost
 		}
 	}
-	loaded := 0
-	leaves := map[*group]int{}
-	for len(queue) > 0 {
+	if saved <= 0 {
+		return 0
+	}
+	for g := range change {
+		g.stmts = slices.DeleteFunc(g.stmts, func(s *stmt) bool {
+			if moves.to[s] != nil {
+				g.size -= s.size()
+			}
+			return moves.to[s] != nil
+		})
+	}
+	for _, s := range moves.stmts {
+		moves.to[s].add(s)
+	}
+	return saved
+}
+
+// moves are the statements that get more entries, in order.
+type moves struct {
+	m      *merger
+	stmts  []*stmt
+	to     map[*stmt]*group
+	loaded int // the bytes that entries load in addition
+}
+
+// entries returns the entries that use s after the moves.
+func (m *moves) entries(s *stmt) set {
+	if to := m.to[s]; to != nil {
+		return to.entries
+	}
+	return s.entries
+}
+
+// need returns the statements that the entries of to load in addition if
+// they use those of from, and how many bytes that costs all of them. It
+// looks no further once that is limit.
+func (m *moves) need(from []*stmt, to set, limit int) (stmts []*stmt, bytes int) {
+	queue := slices.Clone(from)
+	seen := map[*stmt]bool{}
+	for len(queue) > 0 && bytes < limit {
 		s := queue[len(queue)-1]
 		queue = queue[:len(queue)-1]
-		n := to.minus(s.entries)
-		if n == 0 {
+		n := to.minus(m.entries(s))
+		if seen[s] || n == 0 {
 			continue
 		}
-		if s.mod.evals && to.minus(s.mod.evaluated) > 0 {
-			return nil, 0
-		}
-		if loaded += n * (s.end - s.start); loaded > limit {
-			return nil, 0
-		}
+		seen[s] = true
 		stmts = append(stmts, s)
-		leaves[s.group]++
-		add(s.deps)
-		add(s.root().together)
+		bytes += n * s.size()
+		queue = append(queue, s.deps...)
+		queue = append(queue, s.root().together...)
 	}
-	saved = -loaded
-	made := map[string]bool{}
-	for from, n := range leaves {
-		if n == from.n {
-			saved += from.entries.len() * m.cost
+	return stmts, bytes
+}
+
+func (m *moves) add(stmts []*stmt, to set) {
+	for _, s := range stmts {
+		m.loaded += to.minus(m.entries(s)) * s.size()
+		if m.to[s] == nil {
+			m.stmts = append(m.stmts, s)
 		}
-		u := from.entries.union(to)
-		if k := u.key(); !made[k] && (m.groups[k] == nil || m.groups[k].n == 0) {
-			made[k] = true
-			saved -= u.len() * m.cost
-		}
+		m.to[s] = m.m.group(m.entries(s).union(to))
 	}
-	return stmts, saved
 }

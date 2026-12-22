@@ -3,10 +3,10 @@ package parts
 import (
 	"flag"
 	"fmt"
+	"math/rand/v2"
 	"os"
 	"path/filepath"
 	"regexp"
-	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -67,7 +67,11 @@ func TestSplit(t *testing.T) {
 					want[f.Name] = string(f.Data)
 				}
 			}
-			out, err := split(mods, entries, cost, nil)
+			p, err := newProgram(mods, entries)
+			if err != nil {
+				t.Fatal(err)
+			}
+			out, err := p.split(cost)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -293,19 +297,22 @@ func TestPositions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	mods, err := split(l.Mods, l.Entries, 0, func(p *program) {
-		var all, some []*stmt
-		for _, m := range p.order {
-			for i, s := range m.stmts {
-				all = append(all, s)
-				if i%7 == 0 {
-					some = append(some, s)
-				}
+	p, err := newProgram(l.Mods, l.Entries)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var all, some []*stmt
+	for _, m := range p.order {
+		for i, s := range m.stmts {
+			all = append(all, s)
+			if i%7 == 0 {
+				some = append(some, s)
 			}
 		}
-		p.markFrom(nil, all) // no statement is left out
-		p.markFrom(nil, some)
-	})
+	}
+	p.markFrom(nil, all) // no statement is left out
+	p.markFrom(nil, some)
+	mods, err := p.split(0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -363,67 +370,141 @@ func addPositions(t *testing.T, counts map[string]int, path string, m *lower.Mod
 	}
 }
 
-// TestMerge merges the sets of entries of a program that has eight more
-// entries, each of which uses other declarations. The entries together load
-// less than before, counted with the cost of their chunks, an entry still
-// loads what its code needs, and it initializes no other packages.
+// TestMerge merges the sets of entries of a program divided at random, and of
+// small random programs.
 func TestMerge(t *testing.T) {
 	l, err := build.Lower(filepath.Join("..", "..", "testdata", "semantics"), []string{"./stdlibuse"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	// load is what the entries load, and how many chunks there are.
-	load := func(p *program, cost int) (bytes, chunks int) {
-		groups := map[string]set{}
-		for _, m := range p.order {
-			for _, s := range m.stmts {
-				bytes += s.entries.len() * (s.end - s.start)
-				if s.entries.len() > 0 {
-					groups[s.entries.key()] = s.entries
-				}
-			}
-		}
-		for _, g := range groups {
-			bytes += g.len() * cost
-		}
-		return bytes, len(groups)
-	}
-	chunks := 0
-	for _, cost := range []int{0, 500, 4000, 50_000} {
-		var before int
-		var p *program
-		_, err := split(l.Mods, l.Entries, cost, func(q *program) {
-			p = q
-			markAtRandom(p, 8, 2)
-			before, _ = load(p, cost)
-		})
+	for _, cost := range []int{4000, 50_000} {
+		p, err := newProgram(l.Mods, l.Entries)
 		if err != nil {
 			t.Fatal(err)
 		}
-		after, n := load(p, cost)
-		t.Logf("cost %d: %d chunks, %d of %d bytes", cost, n, after, before)
-		if cost == 0 {
-			if after != before {
-				t.Errorf("chunks that cost nothing: %d bytes, %d before", after, before)
-			}
-		} else if after >= before || n >= chunks {
-			t.Errorf("cost %d: %d chunks and %d bytes, not less than %d and %d", cost, n, after, chunks, before)
+		markAtRandom(p, 8, 1)
+		if saved := testMerge(t, p, cost); saved == 0 {
+			t.Errorf("cost %d: nothing merged", cost)
 		}
-		chunks = n
-		for _, m := range p.order {
-			for _, s := range m.stmts {
-				if s.entries.len() == 0 {
-					continue
-				}
-				for _, d := range slices.Concat(s.deps, s.root().together) {
-					if s.entries.minus(d.entries) > 0 {
-						t.Errorf("cost %d: %s of %s without %s of %s", cost, s.name, m.Path, d.name, d.mod.Path)
+	}
+	for seed := range uint64(500) {
+		for _, cost := range []int{0, 20, 200} {
+			r := rand.New(rand.NewPCG(seed, 0))
+			p := &program{}
+			var all []*stmt
+			for i := range 2 + r.IntN(5) {
+				m := &module{Module: &lower.Module{Path: strconv.Itoa(i)}}
+				p.order = append(p.order, m)
+				for j := range 2 + r.IntN(6) {
+					s := &stmt{mod: m, name: strconv.Itoa(j), end: 1 + r.IntN(100)}
+					for range min(r.IntN(3), len(all)) {
+						s.deps = append(s.deps, all[r.IntN(len(all))])
 					}
+					if j > 0 && r.IntN(5) == 0 {
+						union(m.stmts[r.IntN(j)], s)
+					}
+					m.stmts = append(m.stmts, s)
+					all = append(all, s)
 				}
-				if m.evals && s.entries.minus(m.evaluated) > 0 {
-					t.Errorf("cost %d: %s of %s in entries that do not initialize the package", cost, s.name, m.Path)
+			}
+			for range 2 + r.IntN(5) {
+				var from []*stmt
+				for range 1 + r.IntN(4) {
+					from = append(from, all[r.IntN(len(all))])
 				}
+				p.markFrom(nil, from)
+			}
+			testMerge(t, p, cost)
+			if t.Failed() {
+				t.Fatalf("seed %d", seed)
 			}
 		}
 	}
+}
+
+// testMerge merges the sets of p and checks the result.
+func testMerge(t *testing.T, p *program, cost int) (saved int) {
+	t.Helper()
+	used := map[*stmt]set{}
+	for _, m := range p.order {
+		for _, s := range m.stmts {
+			used[s] = s.entries
+		}
+	}
+	before := loaded(p, used, cost)
+	saved = p.merge(cost)
+	// Where a part has lost what all its entries used, some do not load it.
+	after := loaded(p, used, cost)
+	if off := before - after - saved; max(off, -off) > saved/10 || cost == 0 && saved > 0 {
+		t.Errorf("cost %d: the entries load %d bytes, %d before, merge returned %d", cost, after, before, saved)
+	}
+	for _, m := range p.order {
+		for _, s := range m.stmts {
+			if used[s].minus(s.entries) > 0 {
+				t.Errorf("cost %d: not all entries that use %s of %s have it", cost, s.name, m.Path)
+			}
+			for _, d := range s.deps {
+				if s.entries.minus(d.entries) > 0 {
+					t.Errorf("cost %d: %s of %s without %s of %s, which it needs", cost, s.name, m.Path, d.name, d.mod.Path)
+				}
+			}
+			for _, g := range s.root().together {
+				if g.entries.key() != s.entries.key() {
+					t.Errorf("cost %d: %s of %s without %s", cost, s.name, m.Path, g.name)
+				}
+			}
+			if m.evals && s.entries.minus(m.evaluated) > 0 {
+				t.Errorf("cost %d: %s of %s in entries that do not initialize the package", cost, s.name, m.Path)
+			}
+		}
+	}
+	return saved
+}
+
+// loaded returns how many bytes the entries of p load together if they use
+// the statements as used says: each loads the parts with a statement it
+// uses, and those that they import. The parts that the same entries load
+// make a chunk, which costs each of them cost.
+func loaded(p *program, used map[*stmt]set, cost int) (bytes int) {
+	type part struct {
+		m       *module
+		entries string
+	}
+	partOf := func(s *stmt) part { return part{s.mod, s.entries.key()} }
+	stmts := map[part][]*stmt{}
+	for s := range used {
+		stmts[partOf(s)] = append(stmts[partOf(s)], s)
+	}
+	by := map[part]set{}
+	for i := range p.marked {
+		var load func(part)
+		load = func(k part) {
+			if u := by[k]; u.add(i) {
+				by[k] = u
+				for _, s := range stmts[k] {
+					for _, d := range s.deps {
+						load(partOf(d))
+					}
+				}
+			}
+		}
+		var e set
+		e.add(i)
+		for s, u := range used {
+			if e.minus(u) == 0 {
+				load(partOf(s))
+			}
+		}
+	}
+	chunks := map[string]int{}
+	for k, u := range by {
+		chunks[u.key()] = u.len()
+		for _, s := range stmts[k] {
+			bytes += u.len() * s.size()
+		}
+	}
+	for _, n := range chunks {
+		bytes += n * cost
+	}
+	return bytes
 }
