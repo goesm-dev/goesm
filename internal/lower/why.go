@@ -17,14 +17,23 @@ import (
 // of declared functions, but also through the calls of interface methods
 // and of function values, whose callees only the blocking analysis knows.
 // The explanation reads the analysis's results (async, waitLocks, ...) once
-// they are final; it never changes them. Each step is the first operation
-// or call, in source order, that makes the function block, the way the
-// lowering decides to await it, and leads to the function the next step is
-// in.
+// they are final. Each step is an operation or call that makes the function
+// block, the way the lowering decides to await it, and leads to the function
+// the next step is in.
+//
+// Functions that call each other block because one of them reaches an
+// operation that waits, and a call may reach many functions that block. To
+// lead to that operation, whySteps finds the functions again in layers: the
+// ones that wait themselves, the ones that block when only those do, and so
+// on. A function's step is the first one, in source order, while only the
+// layers before its own block, so each step is closer to the operation. A
+// Lock that waits is explained by the critical section it may wait for, once
+// the layers explain what blocks in that section.
 
 // A BlockStep is one step of the reason a function blocks: a call of a
 // function that blocks, in the function the step before leads to, or, as
-// the last step, the operation that waits.
+// the last step, the operation that waits. After the call of a Lock that
+// waits, the step is in the critical section that holds the mutex.
 type BlockStep struct {
 	Pos  token.Position
 	What string
@@ -73,13 +82,24 @@ func (p *Program) Blocking(pkgPath string) []BlockingFunc {
 			})
 		}
 	}
+	p.whySteps(x)
 	var out []BlockingFunc
 	for _, k := range keys {
 		if !p.async[k] || p.syncOnly[k] {
 			continue
 		}
 		b := x.bodies[k]
-		f := BlockingFunc{Pos: p.Fset.Position(b.pos), Steps: p.whyChain(x, k)}
+		f := BlockingFunc{Pos: p.Fset.Position(b.pos)}
+		seen := map[any]bool{}
+		for key := k; key != nil && !seen[key]; {
+			seen[key] = true
+			st, ok := x.steps[key]
+			if !ok {
+				break
+			}
+			f.Steps = append(f.Steps, st.BlockStep)
+			key = st.next
+		}
 		if fn, ok := k.(*types.Func); ok {
 			f.Name = blockFuncName(fn)
 		}
@@ -98,6 +118,20 @@ func (p *Program) Blocking(pkgPath string) []BlockingFunc {
 // An explainer holds what the explanations read besides the analysis.
 type explainer struct {
 	bodies map[any]funcBody // by unit key
+
+	// steps has the units that block, by key, and the critical sections
+	// that Lock calls wait for, by *heldSection.
+	steps map[any]whyStep
+
+	// locks has the section that a Lock call or method value waits for.
+	locks map[ast.Node]*heldSection
+}
+
+// A whyStep is the step of a unit, and the unit or critical section the
+// chain goes on in, nil after the operation that waits.
+type whyStep struct {
+	BlockStep
+	next any
 }
 
 // funcBody is the body of a declared function, a function literal or the
@@ -109,67 +143,107 @@ type funcBody struct {
 	js   *jsImport      // of a JavaScript function a body-less function imports
 }
 
-// whyChain returns the steps that make the unit key block.
-func (p *Program) whyChain(x *explainer, key any) []BlockStep {
-	seen := map[any]bool{}
-	var steps []BlockStep
-	for key != nil && len(steps) < 100 {
-		seen[key] = true
-		st, next, ok := p.whyStep(x, key, seen)
+// whySteps sets the steps of all units that block. For the time of the call,
+// the units that block according to p are those of the layers found so far.
+func (p *Program) whySteps(x *explainer) {
+	async, waits, waitVals := p.async, p.waitLocks, p.waitLockVals
+	x.steps, x.locks = map[any]whyStep{}, map[ast.Node]*heldSection{}
+	explain := func(key any) {
+		st, ok := p.whyBlocks(x, key)
 		if !ok {
-			break
+			st = whyStep{BlockStep: BlockStep{p.Fset.Position(x.bodies[key].pos), "blocks"}}
 		}
-		steps = append(steps, st)
-		if next != nil && seen[next] {
-			break
-		}
-		key = next
+		x.steps[key] = st
 	}
-	return steps
+	p.async = map[any]bool{}
+	p.waitLocks, p.waitLockVals = map[*ast.CallExpr]*types.Func{}, map[*ast.SelectorExpr]*types.Func{}
+	for {
+		var layer []any
+		for _, u := range p.units {
+			if async[u.key] && !p.async[u.key] && p.unitBlocks(u, p.units) {
+				layer = append(layer, u.key)
+			}
+		}
+		for pull, target := range p.linkTargets {
+			if async[pull] && !p.async[pull] && p.async[target] {
+				layer = append(layer, pull)
+			}
+		}
+		for _, k := range layer {
+			explain(k)
+		}
+		for _, k := range layer {
+			p.async[k] = true
+		}
+		if len(layer) == 0 && !p.markWaitLocks(func(n ast.Node, s *heldSection) {
+			x.locks[n] = s
+			if _, ok := x.steps[s]; !ok {
+				x.steps[s] = p.whyHeld(x, s)
+			}
+		}) {
+			break
+		}
+	}
+	// Units that never run keep what the first analysis decided.
+	p.async, p.waitLocks, p.waitLockVals = async, waits, waitVals
+	for k, v := range async {
+		if _, ok := x.steps[k]; v && !ok {
+			explain(k)
+		}
+	}
 }
 
-// whyStep returns the first step of why the unit key blocks, and the unit the
-// chain goes on in (nil at the end). It prefers a step that leads to a unit
-// the chain has not been in, so that a recursion leads on to what blocks.
-func (p *Program) whyStep(x *explainer, key any, seen map[any]bool) (BlockStep, any, bool) {
-	pos := func(at token.Pos) token.Position { return p.Fset.Position(at) }
+// whyHeld returns what blocks in the critical section s.
+func (p *Program) whyHeld(x *explainer, s *heldSection) whyStep {
+	if s.stmt == nil {
+		return whyStep{BlockStep: BlockStep{p.Fset.Position(s.at), "holds the lock after " + s.expr + "." + s.method + ", as no Unlock ends the critical section"}}
+	}
+	st, ok := p.whyIn(x, s.info, s.stmt)
+	if !ok {
+		st = whyStep{BlockStep: BlockStep{p.Fset.Position(s.stmt.Pos()), "blocks"}}
+	}
+	st.What += " in the critical section of " + s.expr + "." + s.method + " (" + p.Fset.Position(s.at).String() + ")"
+	return st
+}
+
+// whyBlocks returns the first operation or call, in source order, that makes
+// the unit key block, and false if there is none.
+func (p *Program) whyBlocks(x *explainer, key any) (whyStep, bool) {
 	if fn, ok := key.(*types.Func); ok {
-		if t := p.linkTargets[fn]; t != nil && p.async[t] {
-			return BlockStep{pos(fn.Pos()), "is linked (go:linkname) to " + blockFuncName(t)}, t, true
+		if t := p.linkTargets[fn]; t != nil {
+			return whyStep{BlockStep{p.Fset.Position(fn.Pos()), "is linked (go:linkname) to " + blockFuncName(t)}, t}, p.async[t]
 		}
 	}
 	b, ok := x.bodies[key]
 	if !ok {
-		return BlockStep{}, nil, false
+		return whyStep{}, false
 	}
 	if b.body == nil {
 		what := "has no Go body"
 		if b.js != nil {
 			what = fmt.Sprintf("awaits the Promise that the JavaScript function %s of %q returns (//goesm:import ... await)", b.js.name, b.js.spec)
 		}
-		return BlockStep{pos(b.pos), what}, nil, true
+		return whyStep{BlockStep: BlockStep{p.Fset.Position(b.pos), what}}, true
 	}
-	info := b.info
+	return p.whyIn(x, b.info, b.body)
+}
+
+// whyIn returns the first operation or call in n, in source order, that
+// blocks, and false if there is none.
+func (p *Program) whyIn(x *explainer, info *types.Info, n ast.Node) (whyStep, bool) {
 	var (
-		first  *BlockStep
-		found  *BlockStep
-		next   any
+		found  whyStep
+		done   bool
 		inGo   = map[*ast.CallExpr]bool{}
 		nowait = map[ast.Node]bool{}
 	)
-	// consider records a step: the first one that leads to a unit not seen
-	// yet ends the walk.
-	consider := func(at token.Pos, what string, to any) {
-		st := BlockStep{pos(at), what}
-		if first == nil {
-			first = &st
-		}
-		if to == nil || !seen[to] {
-			found, next = &st, to
+	consider := func(at token.Pos, what string, next any) {
+		if !done {
+			found, done = whyStep{BlockStep{p.Fset.Position(at), what}, next}, true
 		}
 	}
-	inspectLive(info, b.body, func(n ast.Node) bool {
-		if found != nil {
+	inspectLive(info, n, func(n ast.Node) bool {
+		if done {
 			return false
 		}
 		switch n := n.(type) {
@@ -213,7 +287,7 @@ func (p *Program) whyStep(x *explainer, key any, seen map[any]bool) (BlockStep, 
 			case *types.Signature:
 				u := &unit{encl: p.encls[n]}
 				p.classifyFunc(info, n.X, u)
-				if what, to, ok := p.whyBlocker(u, nil); ok {
+				if what, to, ok := p.whyBlocker(x, u, nil); ok {
 					consider(n.X.Pos(), "ranges over a function: "+what, to)
 				}
 			}
@@ -223,28 +297,22 @@ func (p *Program) whyStep(x *explainer, key any, seen map[any]bool) (BlockStep, 
 			}
 			u := &unit{encl: p.encls[n]}
 			p.classifyCall(info, n, u, false)
-			if what, to, ok := p.whyBlocker(u, n); ok {
+			if what, to, ok := p.whyBlocker(x, u, n); ok {
 				consider(n.Pos(), what, to)
 			}
 		}
 		return true
 	})
-	if found != nil {
-		return *found, next, true
-	}
-	if first != nil {
-		return *first, nil, true
-	}
-	return BlockStep{pos(b.pos), "blocks"}, nil, true
+	return found, done
 }
 
 // whyBlocker returns why the calls classified in u (one call, call, or the
 // iterator call of a range statement when call is nil) block, and the unit
 // the call leads to, following unitBlocksIn.
-func (p *Program) whyBlocker(u *unit, call *ast.CallExpr) (string, any, bool) {
+func (p *Program) whyBlocker(x *explainer, u *unit, call *ast.CallExpr) (string, any, bool) {
 	if u.blocking && call != nil {
 		if p.waitLocks[call] != nil {
-			return "calls " + types.ExprString(call.Fun) + ", which waits while another goroutine holds the lock", nil, true
+			return "calls " + types.ExprString(call.Fun) + ", which waits while another goroutine holds the lock", x.locks[call], true
 		}
 		if p.pullCalls[call] {
 			return "calls a function of iter.Pull, which waits for the iterator", nil, true
@@ -283,15 +351,15 @@ func (p *Program) whyBlocker(u *unit, call *ast.CallExpr) (string, any, bool) {
 	for _, d := range u.paramDyn {
 		if p.nonEsc[d.fn][d.idx] {
 			if b := p.paramBlocker(d.fn, d.idx, d.sig, map[paramKey]bool{}); b != nil {
-				return p.whyThrough("calls its function parameter "+paramName(d.fn, d.idx)+", which may be ", b)
+				return p.whyThrough(x, "calls its function parameter "+paramName(d.fn, d.idx)+", which may be ", b)
 			}
 		} else if b := p.dynSigBlocker(d.sig, u, p.units); b != nil {
-			return p.whyThrough("calls its function parameter "+paramName(d.fn, d.idx)+", which may be ", b)
+			return p.whyThrough(x, "calls its function parameter "+paramName(d.fn, d.idx)+", which may be ", b)
 		}
 	}
 	for _, s := range u.dynSigs {
 		if b := p.dynSigBlocker(s, u, p.units); b != nil {
-			return p.whyThrough("calls a function value of type "+types.TypeString(s, qualifier)+", which may be ", b)
+			return p.whyThrough(x, "calls a function value of type "+types.TypeString(s, qualifier)+", which may be ", b)
 		}
 	}
 	for _, c := range append(append([]ifaceCall{}, u.ifaceCalls...), u.paramIface...) {
@@ -304,7 +372,7 @@ func (p *Program) whyBlocker(u *unit, call *ast.CallExpr) (string, any, bool) {
 
 // whyThrough describes a call that leads to the blocker b (see
 // funcArgBlocker and dynSigBlocker).
-func (p *Program) whyThrough(what string, b any) (string, any, bool) {
+func (p *Program) whyThrough(x *explainer, what string, b any) (string, any, bool) {
 	switch b := b.(type) {
 	case *types.Func, *ast.FuncLit, *ast.RangeStmt:
 		return what + p.whyName(b), b, true
@@ -314,7 +382,7 @@ func (p *Program) whyThrough(what string, b any) (string, any, bool) {
 		}
 	case *ast.SelectorExpr:
 		if p.waitLockVals[b] != nil {
-			return what + "the method value " + types.ExprString(b) + " (" + p.Fset.Position(b.Pos()).String() + "), which waits while another goroutine holds the lock", nil, true
+			return what + "the method value " + types.ExprString(b) + " (" + p.Fset.Position(b.Pos()).String() + "), which waits while another goroutine holds the lock", x.locks[b], true
 		}
 	case ast.Node:
 		return what + "a function that is not known where it is called (" + p.Fset.Position(b.Pos()).String() + ")", nil, true

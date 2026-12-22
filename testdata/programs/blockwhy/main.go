@@ -6,6 +6,7 @@ package main
 
 import (
 	"fmt"
+	"sync"
 	"time"
 )
 
@@ -61,6 +62,34 @@ func odd(n int, s source) int {
 	return -read(s)
 }
 
+var (
+	mu    sync.Mutex
+	names []string
+)
+
+// rename holds mu while it naps, so whoever locks mu may have to wait.
+func rename() {
+	mu.Lock()
+	defer mu.Unlock()
+	names = append(names, nap())
+}
+
+func count() int {
+	mu.Lock()
+	defer mu.Unlock()
+	return len(names)
+}
+
+// spin blocks only through turn, which calls it before it reads.
+func spin(n int, s source) int { return turn(n, s) }
+
+func turn(n int, s source) int {
+	if n > 0 {
+		return spin(n-1, s)
+	}
+	return read(s)
+}
+
 // label blocks nowhere.
 func label(n int) string { return fmt.Sprint("n=", n) }
 
@@ -71,4 +100,6 @@ func main() {
 		q.ch <- i
 	}
 	fmt.Println(read(fixed(7)), dispatch("nap"), total(q), even(2, q), odd(2, q), label(1))
+	rename()
+	fmt.Println(count(), spin(1, fixed(8)))
 }
