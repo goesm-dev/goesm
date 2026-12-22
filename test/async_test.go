@@ -81,6 +81,15 @@ func TestAsyncStaysLocal(t *testing.T) {
 			syncStd: map[string][]string{"fmt": {"Sprintf", "Fprintf$sync"}},
 		},
 		{
+			// A timer's function, an exported field no reflection reaches,
+			// one of two results and the function a call returns wait
+			// only where they are called.
+			program: "callbacks",
+			async:   []string{"task$start", "slow", "delay", "run", "fire", "last", "main"},
+			sync:    []string{"cleanup", "quick", "title", "words"},
+			syncStd: map[string][]string{"time": {"AfterFunc"}, "strings": {"FieldsSeq"}},
+		},
+		{
 			// Go's engines read a RuneReader through their input
 			// interface: only the methods that take one may wait.
 			program: "regexpwait",

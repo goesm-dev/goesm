@@ -40,7 +40,7 @@ func (p *Program) findIfaceVars(flow *valueFlow) {
 		if !isIface(v.Type()) {
 			continue
 		}
-		if flow.open[v] {
+		if !flow.known(v) {
 			bad[v] = true
 			continue
 		}

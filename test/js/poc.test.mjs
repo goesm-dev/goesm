@@ -262,6 +262,11 @@ test("JS calling ABI: functions cross both ways", async () => {
   assert.equal(await m.ApplyInt(globalThis.goesmKept), "later 7!");
 });
 
+test("JS calling ABI: a function in an any comes back", async () => {
+  const m = await load("GOESM_JSPASSANY");
+  assert.equal(await m.Run(m.NewEvent("event").Handle), "event!");
+});
+
 test("JS calling ABI: values Go gave JavaScript come back", async () => {
   const m = await load("GOESM_JSPASSBACK");
   // A reader whose Read waits, to an export no Go code calls.

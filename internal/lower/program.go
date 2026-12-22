@@ -81,9 +81,12 @@ type Program struct {
 	// funcFieldStores are the declared functions stored in fields of
 	// funcVars, by the identifier that stores them (reach.go).
 	funcFieldStores map[*ast.Ident]*types.Var
-	// containedFuncs are the function values only function variables with
-	// known values hold: no call of another function value calls them
-	// (funcvars.go).
+	// heldFuncs are the containedFuncs that the other function variables
+	// hold besides functions that are not known (funcvars.go).
+	heldFuncs map[*types.Var][]any
+	// containedFuncs are the function values that only function variables
+	// hold whose uses are known: no call of another function value calls
+	// them (funcvars.go).
 	containedFuncs map[any]bool
 	// ifaceVars are the interface variables that only hold values of the
 	// types listed (ifacevars.go).
@@ -1290,10 +1293,13 @@ func (p *Program) classifyFunc(info *types.Info, fun ast.Expr, u *unit) {
 			u.callees = append(u.callees, obj.Origin())
 			return
 		case *types.Var:
-			if fns, ok := p.funcVars[obj]; ok {
-				u.varFns = append(u.varFns, fns...)
+			if p.classifyVar(obj, u) {
 				return
 			}
+		}
+	case *ast.CallExpr: // a call of the function a call returns
+		if p.classifyVar(resultVar(info, f, 0, 1), u) {
+			return
 		}
 	case *ast.SelectorExpr:
 		if sel, ok := info.Selections[f]; ok {
@@ -1311,8 +1317,7 @@ func (p *Program) classifyFunc(info *types.Info, fun ast.Expr, u *unit) {
 				}
 				return
 			case types.FieldVal:
-				if fns, ok := p.funcVars[p.fieldVar(sel.Obj().(*types.Var))]; ok {
-					u.varFns = append(u.varFns, fns...)
+				if p.classifyVar(p.fieldVar(sel.Obj().(*types.Var)), u) {
 					return
 				}
 			}
@@ -1320,8 +1325,7 @@ func (p *Program) classifyFunc(info *types.Info, fun ast.Expr, u *unit) {
 			u.callees = append(u.callees, obj.Origin())
 			return
 		} else if v, ok := info.Uses[f.Sel].(*types.Var); ok {
-			if fns, ok := p.funcVars[v]; ok {
-				u.varFns = append(u.varFns, fns...)
+			if p.classifyVar(v, u) {
 				return
 			}
 		}
@@ -1329,6 +1333,20 @@ func (p *Program) classifyFunc(info *types.Info, fun ast.Expr, u *unit) {
 	if sig, ok := under(info.TypeOf(callee)).(*types.Signature); ok {
 		u.dynSigs = append(u.dynSigs, sig)
 	}
+}
+
+// classifyVar records a call of the functions known to be in the variable v,
+// which may be nil, in u, and reports whether v holds no others.
+func (p *Program) classifyVar(v *types.Var, u *unit) bool {
+	if v == nil {
+		return false
+	}
+	if fns, ok := p.funcVars[v]; ok {
+		u.varFns = append(u.varFns, fns...)
+		return true
+	}
+	u.varFns = append(u.varFns, p.heldFuncs[v]...)
+	return false
 }
 
 // ifaceRecv returns the type a selected interface method, declared by the
