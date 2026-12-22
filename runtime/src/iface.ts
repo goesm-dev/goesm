@@ -7,7 +7,7 @@
 // method dispatch goes through the type's method table instead of relying on
 // JS structural typing.
 
-import { BoxMode, Kind, Type, holderOf, implementsIface, isAggregate, setIfaceProto, tFloat32, tFloat64, zeroSized } from "./types.ts";
+import { BoxMode, Kind, Type, holderOf, implementsIface, isAggregate, setIfaceProto, tBool, tFloat64, tInt, tString, zeroSized } from "./types.ts";
 import { ceq } from "./complex.ts";
 import { GoPanic, runtimePanic, typeAssertionErrorType } from "./panic.ts";
 import { $R } from "./results.ts";
@@ -211,10 +211,14 @@ export function ifaceEq(a: Iface | null, b: Iface | null): boolean {
   return equal(a.t, a.v, b.v);
 }
 
-// Map keys. Values whose JS representation already has Go equality under
-// SameValueZero (strings, numbers, bools, pointers, channels) are used
-// directly; NaN never equals itself so each NaN key is unique; composite keys
-// are serialised, with objects (pointers) replaced by stable identities.
+// Map keys. hashFn(t) is the function that maps the values of type t to JS
+// values which a JS Map compares (SameValueZero) as Go compares the values:
+// null for a type whose values it compares so as they are (integers,
+// strings, booleans, channels, most pointers). NaN never equals itself, so each
+// NaN is a symbol of its own. A struct or an array is a string of its fields' or
+// elements' values, each of which ends where it can be told to end, or the
+// value of its only field; two integers, such as a point's coordinates, are
+// one number where they fit, for which no string is made.
 const objIDs = new WeakMap<object, number>();
 let nextObjID = 1;
 function objID(o: object | null): string {
@@ -227,57 +231,110 @@ function objID(o: object | null): string {
   return "#" + id;
 }
 
-export function hashKey(t: Type, v: any): any {
+type Hash = (v: any) => any;
+
+export function hashFn(t: Type): Hash | null {
+  if (t.hash === undefined) t.hash = makeHash(t);
+  return t.hash;
+}
+
+function makeHash(t: Type): Hash | null {
   switch (t.kind) {
     case Kind.Float32: case Kind.Float64:
-      return v !== v ? Symbol("NaN") : v;
+      return (v) => (v !== v ? Symbol("NaN") : v);
     case Kind.Complex64: case Kind.Complex128:
-      return v.re !== v.re || v.im !== v.im ? Symbol("NaN") : "\u0000" + serialize(t, v);
-    case Kind.Struct: case Kind.Array: case Kind.Interface:
-      return "\u0000" + serialize(t, v);
+      return (v) => text(t, v);
     case Kind.Pointer:
-      return v !== null && zeroSized(t.elem!) ? zerobaseKey : v;
+      return zeroSized(t.elem!) ? (v) => (v === null ? v : zerobaseKey) : null;
     case Kind.Slice: case Kind.Map: case Kind.Func:
-      runtimePanic(`hash of unhashable type ${t.str}`);
+      return () => runtimePanic(`hash of unhashable type ${t.str}`);
+    case Kind.Interface:
+      return ifaceHash;
+    case Kind.Array:
+      // A digest: its bytes as a string.
+      if (t.elem!.kind === Kind.Uint8 && t.len <= 1024) return (v) => String.fromCharCode.apply(null, v);
+      if (t.len === 2 && isIntNumber(t.elem!)) return (v) => intPair(v[0], v[1]);
+      return (v) => text(t, v);
+    case Kind.Struct: {
+      const fs = t.fields.filter((f) => f.name !== "_");
+      const [f, g] = fs;
+      if (fs.length === 1) {
+        const p = f.prop, h = hashFn(f.type);
+        return h === null ? (v) => v[p] : (v) => h(v[p]);
+      }
+      if (fs.length === 2) {
+        const p = f.prop, q = g.prop;
+        if (isIntNumber(f.type) && isIntNumber(g.type)) return (v) => intPair(v[p], v[q]);
+        // The last string needs no length before it.
+        if (g.type.kind === Kind.String) return (v) => text(f.type, v[p]) + v[q];
+      }
+      return (v) => text(t, v);
+    }
   }
-  return v;
+  return null;
+}
+
+// intPair is the hash of two integers. Two from -small to small-1 make a
+// number JS holds exactly.
+const small = 2 ** 25;
+function intPair(a: number, b: number): number | string {
+  return a >= -small && a < small && b >= -small && b < small ? (a + small) * (2 * small) + b + small : a + "," + b;
+}
+
+// isIntNumber reports whether the values of t are integers held as JS numbers.
+function isIntNumber(t: Type): boolean {
+  return t.kind >= Kind.Int && t.kind <= Kind.Uintptr && t.kind !== Kind.Int64 && t.kind !== Kind.Uint64;
+}
+
+// ifaceHash is the hash of interface values. The basic types used most are
+// their values themselves, which differ in JS as their types do; the others
+// are strings that begin with a NUL and the type, and a string beginning with
+// a NUL has another NUL before it.
+function ifaceHash(x: Iface | null): any {
+  if (x === null) return x;
+  const t = x.t, v = x.v;
+  if (t === tString) return v.charCodeAt(0) === 0 ? "\0" + v : v;
+  if (t === tInt || t === tBool) return v;
+  return "\0" + ifaceKeyString(x);
 }
 
 // ifaceKeyString returns a string that is equal for equal interface values
 // (hash/maphash.Comparable); it panics for unhashable dynamic types.
 export function ifaceKeyString(x: Iface | null): string {
-  if (x === null) return "nil";
+  if (x === null) return "nil,";
   if (!comparable(x.t)) runtimePanic(`hash of unhashable type ${x.t.str}`);
-  return `<${x.t.id}>` + serialize(x.t, x.v);
+  return `<${x.t.id}>` + text(x.t, x.v);
 }
 
 const zerobaseKey = Symbol("zerobase");
 
-function serialize(t: Type, v: any): string {
+// text returns a string that is equal for equal values of type t and that no
+// other value's begins with.
+function text(t: Type, v: any): string {
   switch (t.kind) {
-    case Kind.Struct:
-      return "{" + t.fields.filter((f) => f.name !== "_").map((f) => serialize(f.type, v[f.prop])).join(",") + "}";
-    case Kind.Array:
-      return "[" + (v as any[]).map((x) => serialize(t.elem!, x)).join(",") + "]";
-    case Kind.Interface: {
-      if (v === null) return "nil";
-      const x = v as Iface;
-      if (!comparable(x.t)) runtimePanic(`hash of unhashable type ${x.t.str}`);
-      return `<${x.t.id}>` + serialize(x.t, x.v);
-    }
     case Kind.String:
-      return JSON.stringify(v);
-    case Kind.Float32: case Kind.Float64:
-      if (v !== v) return "NaN#" + nextObjID++; // NaN != NaN: every such key is distinct
-      return String(v === 0 ? 0 : v);
-    case Kind.Complex64: case Kind.Complex128: {
-      const f = t.kind === Kind.Complex64 ? tFloat32 : tFloat64;
-      return "(" + serialize(f, v.re) + "," + serialize(f, v.im) + ")";
+      return v.length + ":" + v;
+    case Kind.Struct: {
+      let s = "";
+      for (const f of t.fields) if (f.name !== "_") s += text(f.type, v[f.prop]);
+      return s;
     }
+    case Kind.Array: {
+      let s = "";
+      for (const x of v as any[]) s += text(t.elem!, x);
+      return s;
+    }
+    case Kind.Interface:
+      return ifaceKeyString(v);
+    case Kind.Float32: case Kind.Float64:
+      if (v !== v) return "NaN#" + nextObjID++ + ","; // NaN != NaN: every such key is distinct
+      break;
+    case Kind.Complex64: case Kind.Complex128:
+      return text(tFloat64, v.re) + text(tFloat64, v.im);
     case Kind.Pointer:
-      return v !== null && zeroSized(t.elem!) ? "zerobase" : objID(v);
+      return v !== null && zeroSized(t.elem!) ? "zerobase," : objID(v) + ",";
     case Kind.Chan: case Kind.UnsafePointer:
-      return objID(v);
+      return objID(v) + ",";
   }
-  return String(v);
+  return v + ","; // -0 is "0"
 }

@@ -221,6 +221,15 @@ func (fe *funcEmitter) valueOf(e ast.Expr, target types.Type) string {
 	return fe.convert(s, src, target)
 }
 
+// lookupKey lowers the key e of a map with keys of type key that is only
+// looked up, not entered: a struct or an array is not copied.
+func (fe *funcEmitter) lookupKey(e ast.Expr, key types.Type) string {
+	if src := fe.info.TypeOf(e); isAggregate(src) && !isIface(key) {
+		return fe.expr(e)
+	}
+	return fe.valueOf(e, key)
+}
+
 // convert applies implicit conversions (currently: boxing into interfaces).
 func (fe *funcEmitter) convert(s string, from, to types.Type) string {
 	if to == nil || from == nil {
@@ -582,9 +591,9 @@ func (fe *funcEmitter) index(e *ast.IndexExpr) string {
 		return fe.byteBoolLoad(e.X, m+set+sliceIndex(x, i)+closeIf(set))
 	case *types.Map:
 		if z, ok := fe.plainZero(u.Elem()); ok {
-			return fmt.Sprintf("%s$rt.mapGetV(%s, %s, %s)", m, fe.expr(e.X), fe.valueOf(e.Index, u.Key()), z)
+			return fmt.Sprintf("%s$rt.mapGetV(%s, %s, %s)", m, fe.expr(e.X), fe.lookupKey(e.Index, u.Key()), z)
 		}
-		return fmt.Sprintf("%s$rt.mapGet(%s, %s, %s)", m, fe.expr(e.X), fe.valueOf(e.Index, u.Key()), fe.zeroFn(u.Elem()))
+		return fmt.Sprintf("%s$rt.mapGet(%s, %s, %s)", m, fe.expr(e.X), fe.lookupKey(e.Index, u.Key()), fe.zeroFn(u.Elem()))
 	case *types.Array:
 		return fmt.Sprintf("%s%s[%s]", m, fe.expr(e.X), fe.arrayIndex(e))
 	case *types.Pointer: // *array: the array object, nil-checked
@@ -2316,7 +2325,7 @@ func (fe *funcEmitter) builtin(e *ast.CallExpr, name string) string {
 		return fmt.Sprintf("%s$rt.sliceCopy(%s, %s%s)", m, arg(0), arg(1), et)
 	case "delete":
 		mt := under(fe.info.TypeOf(e.Args[0])).(*types.Map)
-		return fmt.Sprintf("%s$rt.mapDelete(%s, %s)", m, arg(0), fe.valueOf(e.Args[1], mt.Key()))
+		return fmt.Sprintf("%s$rt.mapDelete(%s, %s)", m, arg(0), fe.lookupKey(e.Args[1], mt.Key()))
 	case "make":
 		t := fe.info.TypeOf(e.Args[0])
 		switch u := under(t).(type) {

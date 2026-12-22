@@ -1,4 +1,4 @@
-// Go maps. Keys are hashed with Go equality (see hashKey), so struct,
+// Go maps. Keys are hashed with Go equality (see hashFn), so struct,
 // array and interface keys, NaN keys and nil-map behaviour follow Go rather
 // than JS object/Map semantics. A nil map is JS null.
 //
@@ -6,22 +6,22 @@
 // Programs may not depend on either, but tests comparing against native Go
 // must not depend on order.
 
-import { hashKey } from "./iface.ts";
+import { hashFn, ifaceKeyString } from "./iface.ts";
 import { $R } from "./results.ts";
-import { plainPanic, runtimePanic } from "./panic.ts";
+import { plainPanic } from "./panic.ts";
 import { Kind, Type, zeroSized } from "./types.ts";
 import type { Iface } from "./iface.ts";
 
-// A map whose keys are booleans, integers, strings or channels, which JS
-// Map compares as Go does (SameValueZero, which only differs from Go
-// equality for floats), is direct: entries maps each key to its value.
-// Other maps hash keys with hashKey and map the hash to a [key, value]
-// entry, which keeps the key itself (a float key's sign, the dynamic
-// value of an interface key).
+// A map whose keys are booleans, integers, strings, pointers or channels,
+// which JS Map compares as Go does (SameValueZero, which only differs from Go
+// equality for floats and pointers to zero-sized values), is direct: entries
+// maps each key to its value.
+// Other maps map the hash of a key to a [key, value] entry, which keeps the
+// key itself (a float key's sign, the dynamic value of an interface key).
 //
 // An interface key holding a pointer or a channel, an object, is entered
-// under the object itself rather than its hash, which saves serializing
-// the key at each access (a sync.Map or a cache keyed by reflect.Type).
+// under the object itself rather than its hash, which saves making a string
+// of the key at each access (a sync.Map or a cache keyed by reflect.Type).
 // Values of two types can be one object (*T and *U of the same struct,
 // converted), so the entry's key is checked to have the key's type; a key
 // whose object is taken by a key of another type is entered under its
@@ -42,8 +42,10 @@ function directKey(t: Type): boolean {
   switch (t.kind) {
     case Kind.Bool: case Kind.Int: case Kind.Int8: case Kind.Int16: case Kind.Int32: case Kind.Int64:
     case Kind.Uint: case Kind.Uint8: case Kind.Uint16: case Kind.Uint32: case Kind.Uint64: case Kind.Uintptr:
-    case Kind.String: case Kind.Chan:
+    case Kind.String: case Kind.Chan: case Kind.UnsafePointer:
       return true;
+    case Kind.Pointer:
+      return !zeroSized(t.elem!);
   }
   return false;
 }
@@ -59,10 +61,23 @@ function objKey(m: GoMap<any, any>, k: any): object | undefined {
   return undefined;
 }
 
-// objEntry is the entry of k under the object o, or undefined.
-function objEntry(m: GoMap<any, any>, o: object, k: any): [any, any] | undefined {
+// hashKey is what the key k of the map m, which is not direct, is entered
+// under, unless that is an object (objKey).
+function hashKey(m: GoMap<any, any>, k: any): any {
+  const h = hashFn(m.keyType);
+  return h === null ? k : h(k);
+}
+
+// spilledKey is the hash of an interface key holding an object.
+const spilledKey = (k: any) => "\0" + ifaceKeyString(k);
+
+// entryOf is the entry of the key k in m, which is not direct, or undefined.
+function entryOf(m: GoMap<any, any>, k: any): [any, any] | undefined {
+  const o = objKey(m, k);
+  if (o === undefined) return m.entries.get(hashKey(m, k));
   const e = m.entries.get(o);
-  return e !== undefined && (e[0] as Iface).t === (k as Iface).t ? e : undefined;
+  if (e !== undefined && (e[0] as Iface).t === (k as Iface).t) return e;
+  return m.spilled === 0 ? undefined : m.entries.get(spilledKey(k));
 }
 
 // makeMap makes a map; the size hint of make(map[K]V, n) is ignored.
@@ -84,13 +99,7 @@ export function mapGet<K = any, V = any>(m: M<K, V>, k: K, zero: () => V): V {
     const v = m.entries.get(k);
     return v !== undefined || m.entries.has(k) ? v : zero();
   }
-  const o = objKey(m, k);
-  if (o !== undefined) {
-    const e = objEntry(m, o, k);
-    if (e !== undefined) return e[1];
-    if (m.spilled === 0) return zero();
-  }
-  const e = m.entries.get(hashKey(m.keyType, k));
+  const e = entryOf(m, k);
   return e === undefined ? zero() : e[1];
 }
 
@@ -103,13 +112,7 @@ export function mapGetV<K = any, V = any>(m: M<K, V>, k: K, zero: V): V {
     const v = m.entries.get(k);
     return v !== undefined ? v : zero;
   }
-  const o = objKey(m, k);
-  if (o !== undefined) {
-    const e = objEntry(m, o, k);
-    if (e !== undefined) return e[1];
-    if (m.spilled === 0) return zero;
-  }
-  const e = m.entries.get(hashKey(m.keyType, k));
+  const e = entryOf(m, k);
   return e === undefined ? zero : e[1];
 }
 
@@ -120,15 +123,8 @@ export function mapLookupV<K = any, V = any>(m: M<K, V>, k: K, zero: V): V {
     const v = m.entries.get(k);
     return v !== undefined ? ($R.r1 = true, v) : ($R.r1 = false, zero);
   }
-  const o = objKey(m, k);
-  if (o !== undefined) {
-    const e = objEntry(m, o, k);
-    if (e !== undefined) return ($R.r1 = true, e[1]);
-    if (m.spilled === 0) return ($R.r1 = false, zero);
-  }
-  const e = m.entries.get(hashKey(m.keyType, k));
-  if (e === undefined) return ($R.r1 = false, zero);
-  return ($R.r1 = true, e[1]);
+  const e = entryOf(m, k);
+  return e === undefined ? ($R.r1 = false, zero) : ($R.r1 = true, e[1]);
 }
 
 // mapLookup is v, ok := m[k]: it returns v and leaves ok in $R.r1.
@@ -139,15 +135,8 @@ export function mapLookup<K = any, V = any>(m: M<K, V>, k: K, zero: () => V): V 
     if (v !== undefined || m.entries.has(k)) return ($R.r1 = true, v as V);
     return ($R.r1 = false, zero());
   }
-  const o = objKey(m, k);
-  if (o !== undefined) {
-    const e = objEntry(m, o, k);
-    if (e !== undefined) return ($R.r1 = true, e[1]);
-    if (m.spilled === 0) return ($R.r1 = false, zero());
-  }
-  const e = m.entries.get(hashKey(m.keyType, k));
-  if (e === undefined) return ($R.r1 = false, zero());
-  return ($R.r1 = true, e[1]);
+  const e = entryOf(m, k);
+  return e === undefined ? ($R.r1 = false, zero()) : ($R.r1 = true, e[1]);
 }
 
 export function mapSet<K = any, V = any>(m: M<K, V>, k: K, v: V): void {
@@ -157,28 +146,16 @@ export function mapSet<K = any, V = any>(m: M<K, V>, k: K, v: V): void {
     return;
   }
   const o = objKey(m, k);
-  if (o !== undefined) {
-    const e = m.entries.get(o);
-    if (e !== undefined && (e[0] as Iface).t === (k as any as Iface).t) {
-      e[0] = k;
-      e[1] = v;
-      return;
-    }
-    const h = m.spilled === 0 ? undefined : hashKey(m.keyType, k);
-    const s = h === undefined ? undefined : m.entries.get(h);
-    if (s !== undefined) {
-      s[0] = k;
-      s[1] = v;
-    } else if (e === undefined) {
-      m.entries.set(o, [k, v]);
-    } else {
-      m.spilled++;
-      m.entries.set(h ?? hashKey(m.keyType, k), [k, v]);
-    }
-    return;
+  let h = o ?? hashKey(m, k);
+  let e = m.entries.get(h);
+  if (o !== undefined && e !== undefined && (e[0] as Iface).t !== (k as any as Iface).t) {
+    // A key of another type has the object.
+    h = spilledKey(k);
+    e = m.entries.get(h);
+    if (e === undefined) m.spilled++;
+  } else if (o !== undefined && e === undefined && m.spilled !== 0) {
+    e = m.entries.get(spilledKey(k)); // entered while another key had the object
   }
-  const h = hashKey(m.keyType, k);
-  const e = m.entries.get(h);
   if (e !== undefined) {
     // gc stores the new key too (NeedKeyUpdate): m[+0] = v after m[-0]
     // leaves the key +0. For other keys the two are indistinguishable.
@@ -194,14 +171,13 @@ export function mapDelete<K = any, V = any>(m: M<K, V>, k: K): void {
     return;
   }
   const o = objKey(m, k);
-  if (o !== undefined) {
-    if (objEntry(m, o, k) !== undefined) {
-      m.entries.delete(o);
-      return;
-    }
-    if (m.spilled === 0) return;
+  if (o === undefined) {
+    m.entries.delete(hashKey(m, k));
+    return;
   }
-  m.entries.delete(hashKey(m.keyType, k));
+  const e = m.entries.get(o);
+  if (e !== undefined && (e[0] as Iface).t === (k as any as Iface).t) m.entries.delete(o);
+  else if (m.spilled !== 0) m.entries.delete(spilledKey(k));
 }
 
 export function mapLen(m: M<any, any>): number {
@@ -224,3 +200,9 @@ export function mapRange<K = any, V = any>(m: M<K, V>): IterableIterator<[K, V]>
 }
 
 const noEntries: [any, any][] = [];
+
+// mapKeys iterates over the keys of a direct map, for a range loop without
+// a value: no [key, value] array is made for each.
+export function mapKeys<K = any>(m: M<K, any>): Iterable<K> {
+  return m === null ? (noEntries as any[]) : m.entries.keys();
+}

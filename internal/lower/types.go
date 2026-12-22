@@ -667,3 +667,19 @@ func under(t types.Type) types.Type {
 	}
 	return core
 }
+
+// directKey reports whether a map with keys of type t is known to be direct
+// (GoMap in runtime/src/map.ts): its entries map the keys themselves to the
+// values.
+func directKey(t types.Type) bool {
+	if isTypeParam(t) {
+		return false
+	}
+	switch u := under(t).(type) {
+	case *types.Basic:
+		return u.Info()&(types.IsBoolean|types.IsInteger|types.IsString) != 0
+	case *types.Chan:
+		return true
+	}
+	return false
+}
