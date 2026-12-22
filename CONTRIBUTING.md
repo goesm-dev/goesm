@@ -38,6 +38,7 @@ go test ./...
 | `TestTSC` | the emitted TypeScript type-checks with strict `tsc` once its `@ts-nocheck` header is removed, and TypeScript callers see the Go types with the header in place |
 | `TestOxlint` | the built ESM has no oxlint correctness findings |
 | `TestPrograms` | the commands in `testdata/programs` print the same output and exit with the same status under native Go and goesm (Node.js and Bun) |
+| `TestRandomInts` | random functions over 8- to 32-bit integers return the same values as under native Go, built as they are and with `GOESM_INT32=all` (`GOESM_INTS=n` runs n programs of new seeds) |
 | `TestToolexec` | a `-toolexec` program's rewrites of a module and of the standard library reach goesm's output as they reach `go build`'s (`testdata/toolexec`) |
 | `TestFetch` | HTTP clients use `fetch`, also through a Transport with a plain `net.Dialer`, and a custom dialer is still called (`testdata/fetch`, against a local server) |
 | `TestUseCase*` | the use cases of [docs/use-cases.md](docs/use-cases.md) (`testdata/usecases`) behave as natively: command-line tools, a build tool, SSR, popular libraries, an HTTP and Connect server under `http.ListenAndServe` (Node.js and Bun) and as a Cloudflare Workers fetch handler (workerd) |
