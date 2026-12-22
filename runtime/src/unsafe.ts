@@ -450,8 +450,12 @@ export function ptrAt(p: any, t: Type): any {
   if (!(p instanceof Addr)) {
     if (isAggregateObject(p)) {
       if (isAggregate(t) && layoutMatches(p, t)) return p;
-    } else if (t.kind !== Kind.Slice || fieldPtrTarget(p) === undefined) {
+    } else if (t.kind !== Kind.Slice) {
       return p; // a pointer to a variable: as is
+    } else {
+      const s = sliceTypes.get(p);
+      if (s !== undefined) return wrapsPointers(t, s) ? wrappedSlicePtr(p, t.elem!) : p;
+      if (fieldPtrTarget(p) === undefined) return p;
     }
   }
   const isAddr = p instanceof Addr;
@@ -497,6 +501,8 @@ function resolve(base: any, off: number, t: Type, orig: any): any {
     }
     if (sub !== 0 || isAggregate(t)) break;
     const fp = fieldPtr(base, slot.prop);
+    const s = slot.type.kind === Kind.Pointer ? slot.type.elem! : undefined;
+    if (t.kind === Kind.UnsafePointer && s?.kind === Kind.Slice && pointerShaped(s.elem!)) return slicePtrField(fp, s);
     return wrapsPointers(t, slot.type) ? wrappedSlicePtr(fp, t.elem!) : fp;
   }
   if (!(orig instanceof Addr)) return orig; // an aggregate read as another type: unchanged
@@ -511,6 +517,25 @@ function wrapsPointers(t: Type, field: Type): boolean {
   if (t.kind !== Kind.Slice || field.kind !== Kind.Slice || t.elem!.kind !== Kind.Struct) return false;
   const w = words(t.elem!);
   return w.length === 1 && pointerShaped(w[0].type) && pointerShaped(field.elem!);
+}
+
+// The types of the slices of pointers that unsafe.Pointers loaded from or
+// stored to a field of type *[]*T point to. The variable itself does not tell
+// (it may be nil), and protobuf reads it as a []pointer too (the lists of the
+// opaque API).
+const sliceTypes = new WeakMap<object, Type>();
+
+// slicePtrField is the pointer fp to a field of type *[]*T as a
+// *unsafe.Pointer, with s = []*T.
+function slicePtrField(fp: { v: any }, s: Type): any {
+  const note = (p: any): any => {
+    if (p !== null && typeof p === "object") sliceTypes.set(p, s);
+    return p;
+  };
+  return {
+    get v(): any { return note(fp.v); },
+    set v(p: any) { fp.v = note(p); },
+  };
 }
 
 const wrappedArrays = new WeakMap<any[], any[]>();
