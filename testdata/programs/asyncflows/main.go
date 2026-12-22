@@ -298,6 +298,20 @@ func viaTaggedStruct() string {
 	return p.F(1)
 }
 
+// Struct types whose fields have unnamed struct types with other tags.
+type plainNested struct{ x struct{ r io.Reader } }
+type taggedNested struct {
+	x struct {
+		r io.Reader `tag:"nested"`
+	}
+}
+
+func viaNestedTags() string {
+	var p plainNested
+	p.x.r = newSlow("nested tags")
+	return read2(taggedNested(p).x.r)
+}
+
 // An iterator called by a range clause over a type parameter.
 func collect[F ~func(yield func(string) bool)](f F) (s string) {
 	for x := range f {
@@ -360,5 +374,6 @@ func main() {
 	fmt.Println(viaEmbeddedFunc())
 	fmt.Println(viaTags())
 	fmt.Println(viaTaggedStruct())
+	fmt.Println(viaNestedTags())
 	fmt.Println(viaRangeParam())
 }

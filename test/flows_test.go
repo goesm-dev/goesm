@@ -117,6 +117,7 @@ var flowSteps = map[string]flowStep{
 	// Struct types converted into each other.
 	"convert":         {decl: flowStructs, body: "x$k := a$k(b$k{$e})", to: "x$k.f"},
 	"convertTags":     {decl: "type a$k struct{ f $V }\ntype b$k struct{ f $V `tag:\"b\"` }", body: "x$k := &a$k{$f}\n(*b$k)(x$k).f = $e", to: "a$k(b$k(*x$k)).f"},
+	"convertNested":   {decl: "type a$k struct{ x struct{ f $V } }\ntype b$k struct{ x struct{ f $V `tag:\"b\"` } }", body: "var y$k b$k\ny$k.x.f = $e\nx$k := a$k(y$k)", to: "x$k.x.f"},
 	"convertPtr":      {decl: flowStructs, body: "x$k := &a$k{$f}\n(*b$k)(x$k).f = $e", to: "x$k.f"},
 	"toNamed":         {decl: flowStructs, body: "var x$k a$k = struct{ f $V }{$e}", to: "x$k.f"},
 	"toUnnamed":       {decl: flowStructs, body: "var x$k struct{ f $V } = a$k{$e}", to: "x$k.f"},
