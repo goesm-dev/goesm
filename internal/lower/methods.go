@@ -32,8 +32,8 @@ import "go/types"
 // reflectEnum are reflect's methods that enumerate a type's methods or look
 // them up by name.
 var reflectEnum = map[string]bool{
-	"(reflect.Type).Method": true, "(reflect.Type).MethodByName": true, "(reflect.Type).NumMethod": true,
-	"(reflect.Value).Method": true, "(reflect.Value).MethodByName": true, "(reflect.Value).NumMethod": true,
+	"(reflect.Type).Method": true, "(reflect.Type).Methods": true, "(reflect.Type).MethodByName": true, "(reflect.Type).NumMethod": true,
+	"(reflect.Value).Method": true, "(reflect.Value).Methods": true, "(reflect.Value).MethodByName": true, "(reflect.Value).NumMethod": true,
 }
 
 // findDynMethods collects the interface methods of the program.
@@ -163,7 +163,7 @@ func (p *Program) StoredType(T types.Type) bool {
 // reflected reports whether reachable code may call method fn by
 // reflection (reach.go), if its type is stored in an interface value.
 func (p *Program) reflected(fn *types.Func) bool {
-	return fn.Exported() && (p.reflectAll || p.reflectNames[fn.Name()])
+	return fn.Exported() && p.liveReflects.lookups.has(fn.Name())
 }
 
 type ifaceMethod struct {

@@ -306,7 +306,7 @@ func (p *Program) whyIn(x *explainer, info *types.Info, n ast.Node, assume *type
 				}
 			}
 		case *ast.RangeStmt:
-			switch info.TypeOf(n.X).Underlying().(type) {
+			switch under(info.TypeOf(n.X)).(type) {
 			case *types.Chan:
 				consider(n.For, "ranges over a channel", nil)
 			case *types.Signature:
@@ -395,7 +395,11 @@ func (p *Program) whyBlocker(x *explainer, u *unit, call *ast.CallExpr, assume *
 		}
 	}
 	for _, c := range append(ifaceCalls[:len(ifaceCalls):len(ifaceCalls)], u.paramIface...) {
-		if m := p.ifaceCallBlocker(c.recv, c.fn, map[types.Type]bool{}); m != nil {
+		m := p.ifaceCallBlocker(c.recv, c.fn, map[types.Type]bool{})
+		if c.known {
+			m, _ = p.typesCallBlocker(c.types, c.fn, nil, map[*types.Var]bool{})
+		}
+		if m != nil {
 			return "calls the method " + c.fn.Name() + " of " + types.TypeString(c.recv, qualifier) + ", which may be " + blockFuncName(m), m, true
 		}
 	}

@@ -95,11 +95,11 @@ func label(n int) string { return fmt.Sprint("n=", n) }
 
 func main() {
 	handlers["nap"] = nap
-	q := queue{make(chan int, 4)}
-	for i := 1; i <= 4; i++ {
+	q := queue{make(chan int, 5)}
+	for i := 1; i <= 5; i++ {
 		q.ch <- i
 	}
 	fmt.Println(read(fixed(7)), dispatch("nap"), total(q), even(2, q), odd(2, q), label(1))
 	rename()
-	fmt.Println(count(), spin(1, fixed(8)))
+	fmt.Println(count(), spin(1, q))
 }

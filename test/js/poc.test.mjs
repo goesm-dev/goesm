@@ -257,6 +257,36 @@ test("JS calling ABI: functions cross both ways", async () => {
   assert.equal(await m.Apply(m.LaterFunc("あ")), "later あ!");
   // ... and in a function field of a struct an export takes.
   assert.equal(await m.ApplyField({ F: m.LaterFunc("い") }), "later い?");
+  // ... and from a JavaScript import Go gave it to.
+  m.KeepLater();
+  assert.equal(await m.ApplyInt(globalThis.goesmKept), "later 7!");
+});
+
+test("JS calling ABI: values Go gave JavaScript come back", async () => {
+  const m = await load("GOESM_JSPASSBACK");
+  // A reader whose Read waits, to an export no Go code calls.
+  assert.equal(await m.ReadAll(m.NewSlow("あいう")), "あいう");
+  // A function that waits, to a method of a handle.
+  assert.equal(await m.NewBox().Call(m.Later()), "later!");
+  // Such values in fields of struct types without a name, near and deep
+  // inside an argument, and in the receiver of a method.
+  assert.equal(await m.DoField({ D: m.NewDoer("あ") }), "あ!");
+  assert.equal(await m.CallField({ F: m.Later() }), "later!");
+  assert.equal(await m.DoNested({ M: { a: [{ D: m.NewDoer("い") }] } }), "い!");
+  assert.equal(await m.Options$Run({ OnDone: m.Later() }), "later!");
+  // In the result of a JavaScript function Go calls, and in the argument
+  // of a Go function JavaScript calls.
+  assert.equal(await m.DoResult(() => ({ D: m.NewDoer("う") })), "うう!");
+  assert.equal(await m.Hook()({ D: m.NewDoer("え") }), "え!");
+  // Handles whose types no Go code converts to the interface.
+  assert.equal(await m.DoAll([m.NewDoer("a"), m.NewWaiter("b"), m.NewSlowHandle("c")]), "abc");
+  // To methods of handles: of a generic type, of a type of another
+  // package, and of one that only a variable names.
+  assert.equal(await m.NewCell().Fill(m.Later()), "later");
+  assert.equal(await m.NewHandle().Call(m.Later()), "later!");
+  assert.equal(await m.NewHandle().Run(m.NewSlowHandle("お")), "お!");
+  m.Holder.Set(m.NewDoer("か"));
+  assert.equal(await m.Holder.Do(), "か!");
 });
 
 test("JS calling ABI: handles of other packages' types have their methods", async () => {
