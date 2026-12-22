@@ -76,6 +76,7 @@ func TestJS(t *testing.T) {
 	jsfuncsBlocking := buildPkg(t, testdata("semantics"), "./jsfuncsblocking")
 	jsexport := buildPkg(t, testdata("semantics"), "./jsexport")
 	jspassback := buildPkg(t, testdata("semantics"), "./jspassback")
+	jspassany := buildPkg(t, testdata("semantics"), "./jspassany")
 	files, _ := filepath.Glob("js/*.test.mjs")
 	cmd := exec.Command("node", append([]string{"--test", "--enable-source-maps"}, files...)...)
 	cmd.Env = append(os.Environ(),
@@ -88,6 +89,7 @@ func TestJS(t *testing.T) {
 		"GOESM_JSFUNCS_BLOCKING="+jsfuncsBlocking,
 		"GOESM_JSEXPORT="+jsexport,
 		"GOESM_JSPASSBACK="+jspassback,
+		"GOESM_JSPASSANY="+jspassany,
 	)
 	out, err := cmd.CombinedOutput()
 	t.Logf("%s", out)

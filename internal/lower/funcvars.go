@@ -4,6 +4,7 @@ import (
 	"go/ast"
 	"go/token"
 	"go/types"
+	"sort"
 )
 
 // Function variables with known values. A call through a function value is
@@ -24,21 +25,25 @@ import (
 // function values only such variables hold do not count for the calls of
 // other function values either (findContainedFuncs).
 
-// findFuncVars sets p.funcVars, p.containedFuncs and p.funcFieldStores.
+// findFuncVars sets p.funcVars, p.heldFuncs, p.containedFuncs and
+// p.funcFieldStores.
 func (p *Program) findFuncVars(flow *valueFlow) {
 	vals := map[*types.Var][]any{}
 	deps := map[*types.Var][]*types.Var{}
 	bad := map[*types.Var]bool{}
 	fieldStores := map[*ast.Ident]*types.Var{}
-	// stored are the expressions stored in function variables.
-	stored := map[ast.Expr]*types.Var{}
+	// stored are the values that vals and deps have for a variable whose
+	// uses the analysis sees.
+	stored := map[storedValue]bool{}
 	for v := range flow.declared {
 		if !isSignature(v.Type()) {
 			continue
 		}
-		if flow.open[v] {
+		if !flow.known(v) {
 			bad[v] = true
-			continue
+			if flow.open[v] {
+				continue
+			}
 		}
 		dep := func(w *types.Var) {
 			if w == nil {
@@ -52,11 +57,10 @@ func (p *Program) findFuncVars(flow *valueFlow) {
 		}
 		for _, s := range flow.stores[v] {
 			x := funcExpr(s.info, s.x)
-			if s.n == 1 {
-				stored[x] = v
-			}
 			if call, ok := x.(*ast.CallExpr); ok {
-				dep(resultVar(s.info, call, s.i, s.n))
+				w := resultVar(s.info, call, s.i, s.n)
+				stored[storedValue{call, s.i}] = w != nil
+				dep(w)
 				continue
 			}
 			if s.n > 1 {
@@ -64,6 +68,7 @@ func (p *Program) findFuncVars(flow *valueFlow) {
 				continue
 			}
 			if lit, ok := x.(*ast.FuncLit); ok {
+				stored[storedValue{x, 0}] = true
 				vals[v] = append(vals[v], lit)
 				continue
 			}
@@ -79,12 +84,15 @@ func (p *Program) findFuncVars(flow *valueFlow) {
 					bad[v] = true
 					break
 				}
+				stored[storedValue{x, 0}] = true
 				vals[v] = append(vals[v], obj.Origin())
 				if v.IsField() && obj.Signature().Recv() == nil {
 					fieldStores[id] = v
 				}
 			default:
-				dep(p.varOf(s.info, x))
+				w := p.varOf(s.info, x)
+				stored[storedValue{x, 0}] = w != nil
+				dep(w)
 			}
 		}
 	}
@@ -105,22 +113,23 @@ func (p *Program) findFuncVars(flow *valueFlow) {
 			}
 		}
 	}
-	// The values of a variable flow into the variables depending on it.
-	resolved := map[*types.Var]map[any]bool{}
+	// The values of a variable flow into the variables depending on it. held
+	// also has the variables that hold other values than these.
+	held := map[*types.Var]map[any]bool{}
 	for v := range flow.declared {
-		if isSignature(v.Type()) && !bad[v] {
+		if isSignature(v.Type()) && !flow.open[v] {
 			set := map[any]bool{}
 			for _, f := range vals[v] {
 				set[f] = true
 			}
-			resolved[v] = set
+			held[v] = set
 		}
 	}
 	for changed := true; changed; {
 		changed = false
-		for v, set := range resolved {
+		for v, set := range held {
 			for _, d := range deps[v] {
-				for f := range resolved[d] {
+				for f := range held[d] {
 					if !set[f] {
 						set[f] = true
 						changed = true
@@ -129,7 +138,21 @@ func (p *Program) findFuncVars(flow *valueFlow) {
 			}
 		}
 	}
-	p.containedFuncs = p.findContainedFuncs(flow, resolved, stored)
+	p.containedFuncs = p.findContainedFuncs(flow, held, stored)
+	resolved := map[*types.Var]map[any]bool{}
+	p.heldFuncs = map[*types.Var][]any{}
+	for v, set := range held {
+		if !bad[v] {
+			resolved[v] = set
+			continue
+		}
+		for f := range set {
+			if p.containedFuncs[f] {
+				p.heldFuncs[v] = append(p.heldFuncs[v], f)
+			}
+		}
+		sort.Slice(p.heldFuncs[v], func(i, j int) bool { return funcPos(p.heldFuncs[v][i]) < funcPos(p.heldFuncs[v][j]) })
+	}
 	p.funcFieldStores = map[*ast.Ident]*types.Var{}
 	for id, v := range fieldStores {
 		if resolved[v] != nil {
@@ -172,6 +195,22 @@ func (p *Program) findFuncVars(flow *valueFlow) {
 	}
 }
 
+// A storedValue is the value of x, or result i of the call x, that a
+// statement stores in a function variable.
+type storedValue struct {
+	x ast.Expr
+	i int
+}
+
+// funcPos returns the position of a function value: a function literal or a
+// declared function.
+func funcPos(f any) token.Pos {
+	if fn, ok := f.(*types.Func); ok {
+		return fn.Pos()
+	}
+	return f.(ast.Node).Pos()
+}
+
 // funcExpr returns the expression whose function value x is: x without
 // parentheses and conversions from one function type to another.
 func funcExpr(info *types.Info, x ast.Expr) ast.Expr {
@@ -206,23 +245,23 @@ func (p *Program) funcKnown(info *types.Info, x ast.Expr, id *ast.Ident, fn *typ
 
 // findContainedFuncs returns the function values that no call of an unknown
 // function value can call (dynSigBlocks): each use of them as a value
-// stores them in a function variable with known values (resolved), and
-// each use of such a variable that holds them is a call of it, a store of
-// it in another such variable, an assignment to it or a comparison with
+// stores them in a function variable whose uses the analysis sees (held),
+// and each use of such a variable that holds them is a call of it, a store
+// of it in another such variable, an assignment to it or a comparison with
 // nil. A blocking func(string) string kept in a package variable then does
-// not make every call of some other func(string) string value block. The
-// variables that code the analysis does not follow reads leak their values
-// (valueFlow.leaks): the exported fields, which reflection reads, among
-// them. stored are the expressions stored in function variables.
-func (p *Program) findContainedFuncs(flow *valueFlow, resolved map[*types.Var]map[any]bool, stored map[ast.Expr]*types.Var) map[any]bool {
+// not make every call of some other func(string) string value block, nor
+// does a func() passed to time.AfterFunc, although other callers pass it
+// functions that are not known: a call through a variable that holds
+// unknown functions too may call them besides those of its type
+// (heldFuncs). The variables that code the analysis does not follow reads
+// leak their values (valueFlow.leaks): the exported fields that reflection
+// reads, among them. stored are the values stored in function variables.
+func (p *Program) findContainedFuncs(flow *valueFlow, held map[*types.Var]map[any]bool, stored map[storedValue]bool) map[any]bool {
 	escapes := map[any]bool{}
 	leaks := map[*types.Var]bool{}
-	known := func(e ast.Expr) bool {
-		v := stored[e]
-		return v != nil && resolved[v] != nil
-	}
+	known := func(e ast.Expr) bool { return stored[storedValue{e, 0}] }
 	leak := func(v *types.Var) {
-		if v != nil && resolved[v] != nil {
+		if v != nil && held[v] != nil {
 			leaks[v] = true
 		}
 	}
@@ -230,7 +269,7 @@ func (p *Program) findContainedFuncs(flow *valueFlow, resolved map[*types.Var]ma
 		leak(v)
 	}
 	for v, ws := range flow.copies {
-		if resolved[v] == nil {
+		if held[v] == nil {
 			for _, w := range ws {
 				leak(w)
 			}
@@ -243,34 +282,47 @@ func (p *Program) findContainedFuncs(flow *valueFlow, resolved map[*types.Var]ma
 				if deadDecl(d) {
 					continue
 				}
-				// skip are the literals and identifiers called, and the
-				// field names of composite literals.
+				// skip are the literals, identifiers and calls whose
+				// function value is called, and the field names of
+				// composite literals.
 				skip := map[ast.Node]bool{}
 				nilCmp := map[ast.Expr]bool{}
 				parent := map[*ast.Ident]ast.Expr{}
+				called := func(fun ast.Expr) {
+					fun = unparen(fun)
+					switch x := fun.(type) {
+					case *ast.IndexExpr:
+						fun = unparen(x.X)
+					case *ast.IndexListExpr:
+						fun = unparen(x.X)
+					}
+					switch x := fun.(type) {
+					case *ast.FuncLit, *ast.CallExpr:
+						skip[x] = true
+					default:
+						if id := identOf(fun); id != nil {
+							skip[id] = true
+						}
+					}
+				}
 				ast.Inspect(d, func(n ast.Node) bool {
 					switch n := n.(type) {
 					case *ast.CallExpr:
-						fun := unparen(n.Fun)
-						switch x := fun.(type) {
-						case *ast.IndexExpr:
-							fun = unparen(x.X)
-						case *ast.IndexListExpr:
-							fun = unparen(x.X)
-						}
-						if lit, ok := fun.(*ast.FuncLit); ok {
-							skip[lit] = true
-						} else if id := identOf(fun); id != nil {
-							skip[id] = true
-						}
+						called(n.Fun)
 						// The call of a function whose function results are
 						// known gives those results.
 						if t, ok := info.TypeOf(n).(*types.Tuple); ok {
 							for i := 0; i < t.Len(); i++ {
-								leak(resultVar(info, n, i, t.Len()))
+								if !stored[storedValue{n, i}] {
+									leak(resultVar(info, n, i, t.Len()))
+								}
 							}
-						} else if !known(n) {
+						} else if !skip[n] && !known(n) {
 							leak(resultVar(info, n, 0, 1))
+						}
+					case *ast.RangeStmt:
+						if isSignature(info.TypeOf(n.X)) {
+							called(n.X)
 						}
 					case *ast.BinaryExpr:
 						if n.Op == token.EQL || n.Op == token.NEQ {
@@ -324,18 +376,13 @@ func (p *Program) findContainedFuncs(flow *valueFlow, resolved map[*types.Var]ma
 		}
 	}
 	for v := range leaks {
-		for fn := range resolved[v] {
+		for fn := range held[v] {
 			escapes[fn] = true
 		}
 	}
-	// Methods stay function values: reflection makes method values of
-	// them too.
 	contained := map[any]bool{}
-	for _, set := range resolved {
+	for _, set := range held {
 		for fn := range set {
-			if f, ok := fn.(*types.Func); ok && f.Signature().Recv() != nil {
-				continue
-			}
 			if !escapes[fn] {
 				contained[fn] = true
 			}
