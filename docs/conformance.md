@@ -15,8 +15,8 @@ GOESM_CONFORMANCE=1 go test ./test -run TestGoConformance -v
 It needs Node.js 22+ and the `test/` directory of a full Go distribution (the one from go.dev/dl or `actions/setup-go`). Toolchains downloaded through `GOTOOLCHAIN` ship without it; then point `GOESM_GOROOT_TEST` at one:
 
 ```sh
-curl -sSL https://go.dev/dl/go1.27.0.linux-amd64.tar.gz | tar xz -C /tmp
-GOTOOLCHAIN=go1.27.0 GOESM_CONFORMANCE=1 GOESM_GOROOT_TEST=/tmp/go/test \
+curl -sSL https://go.dev/dl/go1.27.5.linux-amd64.tar.gz | tar xz -C /tmp
+GOTOOLCHAIN=go1.27.5 GOESM_CONFORMANCE=1 GOESM_GOROOT_TEST=/tmp/go/test \
   go test ./test -run TestGoConformance -v
 ```
 

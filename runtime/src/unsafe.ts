@@ -13,7 +13,7 @@
 import { boxOf, Iface } from "./iface.ts";
 import { runtimePanic } from "./panic.ts";
 import { arrayElemPtr, fieldPtr, fieldPtrTarget, indexPtrTarget } from "./ptr.ts";
-import { elemOrigins, reach, Slice } from "./slice.ts";
+import { arrayCap, elemOrigins, reach, Slice } from "./slice.ts";
 import { bytesToString, stringToBytes } from "./string.ts";
 import { alignOf, ctorTypes, isAggregate, Kind, sizeOf, Type } from "./types.ts";
 
@@ -76,7 +76,7 @@ export function unsafeSliceFrom(p: any, n: number): any {
   }
   const at = indexPtrTarget(p) ?? (typeof p === "object" ? elemOrigins.get(p) : undefined);
   if (at !== undefined) {
-    if (at.i + n > at.a.length) runtimePanic("unsafe.Slice: len out of range (beyond the underlying array)");
+    if (at.i + n > arrayCap(at.a)) runtimePanic("unsafe.Slice: len out of range (beyond the underlying array)");
     reach(at.a, at.i, at.i + n);
     return new Slice(at.a, at.i, n, n);
   }

@@ -150,6 +150,13 @@ func (fe *funcEmitter) ident(e *ast.Ident) string {
 		if fe.isInt32(obj) {
 			return "(" + fe.nameOf(obj) + " >>> 0)"
 		}
+		if names := fe.fieldLocals[obj]; names != nil { // see scalarRangeVars
+			args := make([]string, len(names))
+			for i, n := range names {
+				args[i] = n
+			}
+			return "new " + fe.pe.structClass(obj.Type()) + "(" + strings.Join(args, ", ") + ")"
+		}
 		return fe.ownedEscape(e, obj, fe.varRef(obj))
 	case *types.Func:
 		if inst, ok := fe.info.Instances[e]; ok {
@@ -199,6 +206,9 @@ func (fe *funcEmitter) isFresh(e ast.Expr) bool {
 	switch e := unparen(e).(type) {
 	case *ast.CompositeLit, *ast.TypeAssertExpr, *ast.FuncLit:
 		return true
+	case *ast.Ident:
+		v, _ := fe.info.Uses[e].(*types.Var)
+		return fe.pe.moved[e] && !fe.sharedRangeVars[v] || v != nil && fe.fieldLocals[v] != nil
 	case *ast.UnaryExpr:
 		return e.Op == token.ARROW
 	case *ast.CallExpr:

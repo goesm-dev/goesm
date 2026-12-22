@@ -180,6 +180,9 @@ type pkgEmitter struct {
 	// scalar: the range value variables of the function being emitted
 	// that are read field by field (see scalarRangeVars).
 	scalar map[*types.Var][]int
+	// moved: the last uses of struct and array variables of the function
+	// being emitted, which take the variable's object (see moves.go).
+	moved map[*ast.Ident]bool
 	// split holds the int64 and uint64 locals of the function being
 	// lowered that live in two int32 halves (split64.go).
 	split map[*types.Var]bool
