@@ -31,6 +31,7 @@ import {
 import type { S } from "./index.ts";
 import { fmtFixed, fmtShortest, formatFloat64, mayTie, parseFloat64, roundToEven, sprintf, tieScale } from "./fmt.ts";
 import { jsonMarshal, jsonSyntax, jsonUnmarshal, registerJSONErrors, registerTypeOf } from "./json.ts";
+import { addEnumValue, addField, endPlan, newEnum, newPlan, protoMarshal, protoUnmarshal } from "./protojson.ts";
 
 // ---- runtime ----
 
@@ -533,6 +534,15 @@ export function native$encoding$json$fastUnmarshal(data: S<number>, v: Iface | n
 export function native$encoding$json$syntaxError(data: S<number>): [string, number] {
   return jsonSyntax(bytesToString(data)) ?? ["", 0];
 }
+// protojson's Marshal and Unmarshal (see the patches of
+// google.golang.org/protobuf/encoding/protojson and protojson.ts).
+export const native$google$golang$org$protobuf$encoding$protojson$goesmMarshal = protoMarshal;
+export const native$google$golang$org$protobuf$encoding$protojson$goesmUnmarshal = protoUnmarshal;
+export const native$google$golang$org$protobuf$encoding$protojson$goesmNewPlan = newPlan;
+export const native$google$golang$org$protobuf$encoding$protojson$goesmAddField = addField;
+export const native$google$golang$org$protobuf$encoding$protojson$goesmEndPlan = endPlan;
+export const native$google$golang$org$protobuf$encoding$protojson$goesmNewEnum = newEnum;
+export const native$google$golang$org$protobuf$encoding$protojson$goesmAddEnumValue = addEnumValue;
 export function native$encoding$json$registerErrors(
   syntax: (msg: string, off: bigint) => Iface,
   type: (value: string, ptr: Iface, off: bigint, struct: string, field: string) => Iface,
