@@ -129,6 +129,14 @@ func noInterface(v reflect.Value) {
 	v.MethodByName("M").Call([]reflect.Value{reflect.ValueOf(v.Field(0).Interface())})
 }
 
+func noValue(v reflect.Value) {
+	v.MethodByName("Set").Call([]reflect.Value{reflect.ValueOf(v.Field(0))})
+}
+
+func noIter(v reflect.Value) {
+	v.MethodByName("SetIterValue").Call([]reflect.Value{reflect.ValueOf(v.MapRange())})
+}
+
 type lookup interface{ MethodByName(string) reflect.Value }
 
 func noLookup(l lookup) { l.MethodByName("M").Call(nil) }

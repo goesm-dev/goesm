@@ -197,7 +197,9 @@ func (p *Program) reflectFunc(fn *types.Func) string {
 // CallSlice of a reflect.Value that is always a method reflection looked up,
 // if nothing sets the Func of a reflect.Method (setsMethodFunc), and passes
 // it no function that only reflection reads: the arguments are new values,
-// or made of expressions of types other than interface types.
+// or made of expressions of types other than interface types and those of
+// package reflect, whose own methods (Value.Set) could store the function
+// that a Value refers to.
 func callsMethod(info *types.Info, body ast.Node, call *ast.CallExpr) bool {
 	sel, ok := ast.Unparen(call.Fun).(*ast.SelectorExpr)
 	if !ok || sel.Sel.Name != "Call" && sel.Sel.Name != "CallSlice" || len(call.Args) != 1 {
@@ -220,7 +222,12 @@ func callsMethod(info *types.Info, body ast.Node, call *ast.CallExpr) bool {
 			switch name, call := callee(arg); name {
 			case "reflect.New", "reflect.Zero":
 			case "reflect.ValueOf":
-				if types.IsInterface(info.TypeOf(call.Args[0])) {
+				t := info.TypeOf(call.Args[0])
+				if elem, ok := derefType(t); ok {
+					t = elem
+				}
+				n, _ := types.Unalias(t).(*types.Named)
+				if types.IsInterface(t) || n != nil && n.Obj().Pkg() != nil && n.Obj().Pkg().Path() == "reflect" {
 					return false
 				}
 			default:
