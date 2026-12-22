@@ -250,9 +250,11 @@ function padding(a: HashAlg, p: Uint8Array, from: number, to: number, lo: number
 }
 
 // newHash returns the state of d, a pointer to a struct which is a
-// hash.Hash.
-export function newHash(a: HashAlg, d: any): HashState {
-  return new HashState(a, called(d, "MarshalBinary") || called(d, "AppendBinary"));
+// hash.Hash, or with zero that of a struct whose fields are all zero.
+export function newHash(a: HashAlg, zero: boolean, d: any): HashState {
+  const s = new HashState(a, called(d, "MarshalBinary") || called(d, "AppendBinary"));
+  if (zero) s.h = new Int32Array(a.iv.length);
+  return s;
 }
 
 // called reports whether the program can call a method of d through an

@@ -1212,11 +1212,12 @@ const hashReset = (s: HashState): void => s.reset();
 const hashClone = (s: HashState): HashState => s.clone();
 const hashSum = (s: HashState, out: number[]): void => s.sum(out);
 
-export const native$crypto$md5$newState = (d: any): HashState => newHash(md5, d);
-export const native$crypto$sha1$newState = (d: any): HashState => newHash(sha1, d);
-export const native$crypto$internal$fips140$sha256$newState = (d: any, is224: boolean): HashState => newHash(is224 ? sha224 : sha256, d);
-export const native$crypto$internal$fips140$sha512$newState = (d: any, size: number): HashState =>
-  newHash(size === 64 ? sha512 : size === 48 ? sha384 : size === 32 ? sha512_256 : sha512_224, d);
+export const native$crypto$md5$newState = (zero: boolean, d: any): HashState => newHash(md5, zero, d);
+export const native$crypto$sha1$newState = (zero: boolean, d: any): HashState => newHash(sha1, zero, d);
+export const native$crypto$internal$fips140$sha256$newState = (zero: boolean, d: any, is224: boolean): HashState =>
+  newHash(is224 ? sha224 : sha256, zero, d);
+export const native$crypto$internal$fips140$sha512$newState = (zero: boolean, d: any, size: number): HashState =>
+  newHash(size === 64 ? sha512 : size === 48 ? sha384 : size === 32 ? sha512_256 : sha512_224, zero, d);
 
 export const native$crypto$md5$write = hashWrite;
 export const native$crypto$md5$reset = hashReset;

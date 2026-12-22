@@ -8,8 +8,8 @@ package sha512
 // state is a HashState of the runtime (runtime/src/hash.ts).
 type state struct{}
 
-// newState returns a state for d.
-func newState(d *Digest, size int) *state
+// newState returns a state for d, like that of a zero Digest if zero.
+func newState(zero bool, d *Digest, size int) *state
 
 // write adds p to the hash, sum stores the hash of what it was given, and
 // save and load are for MarshalBinary and UnmarshalBinary.
@@ -37,14 +37,26 @@ type Digest struct {
 	*unused
 }
 
-func (d *Digest) Reset() {
+// state returns the state of d. A digest that did not come from New, as
+// encoding/gob makes one to call UnmarshalBinary, gets it here.
+func (d *Digest) state() *state {
 	if d.st == nil {
-		d.st = newState(d, d.size)
+		d.st = newState(true, d, d.size)
+	}
+	return d.st
+}
+
+func (d *Digest) Reset() {
+	d.magic()
+	if d.st == nil {
+		d.st = newState(false, d, d.size)
 	} else {
 		reset(d.st)
 	}
 }
 
+// magic returns the start of the state of a hash of d.size, and panics if
+// that is none, as in a zero Digest.
 func (d *Digest) magic() string {
 	switch d.size {
 	case size384:
@@ -63,33 +75,33 @@ func (d *Digest) magic() string {
 func (d *Digest) AppendBinary(b []byte) ([]byte, error) {
 	b = append(b, d.magic()...)
 	var out [marshaledSize - len(magic512)]byte
-	save(d.st, &out)
+	save(d.state(), &out)
 	return append(b, out[:]...), nil
 }
 
 func (d *Digest) UnmarshalBinary(b []byte) error {
-	if len(b) < len(magic512) || string(b[:len(magic512)]) != d.magic() {
+	if d.size == 0 || len(b) < len(magic512) || string(b[:len(magic512)]) != d.magic() {
 		return errors.New("crypto/sha512: invalid hash state identifier")
 	}
 	if len(b) != marshaledSize {
 		return errors.New("crypto/sha512: invalid hash state size")
 	}
-	load(d.st, b[len(magic512):])
+	load(d.state(), b[len(magic512):])
 	return nil
 }
 
 func (d *Digest) Clone() (hash.Cloner, error) {
-	return &Digest{st: clone(d.st), size: d.size}, nil
+	return &Digest{st: clone(d.state()), size: d.size}, nil
 }
 
 func (d *Digest) Write(p []byte) (nn int, err error) {
-	write(d.st, p)
+	write(d.state(), p)
 	return len(p), nil
 }
 
 func (d *Digest) Sum(in []byte) []byte {
 	fips140.RecordApproved()
 	var hash [size512]byte
-	sum(d.st, &hash)
+	sum(d.state(), &hash)
 	return append(in, hash[:d.size]...)
 }

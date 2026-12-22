@@ -8,8 +8,8 @@ package sha256
 // state is a HashState of the runtime (runtime/src/hash.ts).
 type state struct{}
 
-// newState returns a state for d.
-func newState(d *Digest, is224 bool) *state
+// newState returns a state for d, like that of a zero Digest if zero.
+func newState(zero bool, d *Digest, is224 bool) *state
 
 // write adds p to the hash, sum stores the hash of what it was given, and
 // save and load are for MarshalBinary and UnmarshalBinary.
@@ -43,7 +43,7 @@ func (d *Digest) AppendBinary(b []byte) ([]byte, error) {
 		b = append(b, magic256...)
 	}
 	var out [marshaledSize - len(magic256)]byte
-	save(d.st, &out)
+	save(d.state(), &out)
 	return append(b, out[:]...), nil
 }
 
@@ -54,30 +54,39 @@ func (d *Digest) UnmarshalBinary(b []byte) error {
 	if len(b) != marshaledSize {
 		return errors.New("crypto/sha256: invalid hash state size")
 	}
-	load(d.st, b[len(magic224):])
+	load(d.state(), b[len(magic224):])
 	return nil
 }
 
 func (d *Digest) Clone() (hash.Cloner, error) {
-	return &Digest{st: clone(d.st), is224: d.is224}, nil
+	return &Digest{st: clone(d.state()), is224: d.is224}, nil
+}
+
+// state returns the state of d. A digest that did not come from New, as
+// encoding/gob makes one to call UnmarshalBinary, gets it here.
+func (d *Digest) state() *state {
+	if d.st == nil {
+		d.st = newState(true, d, d.is224)
+	}
+	return d.st
 }
 
 func (d *Digest) Reset() {
 	if d.st == nil {
-		d.st = newState(d, d.is224)
+		d.st = newState(false, d, d.is224)
 	} else {
 		reset(d.st)
 	}
 }
 
 func (d *Digest) Write(p []byte) (nn int, err error) {
-	write(d.st, p)
+	write(d.state(), p)
 	return len(p), nil
 }
 
 func (d *Digest) Sum(in []byte) []byte {
 	fips140.RecordApproved()
 	var hash [size]byte
-	sum(d.st, &hash)
+	sum(d.state(), &hash)
 	return append(in, hash[:d.Size()]...)
 }

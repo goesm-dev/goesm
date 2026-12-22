@@ -7,8 +7,8 @@ package md5
 // state is a HashState of the runtime (runtime/src/hash.ts).
 type state struct{}
 
-// newState returns a state for d.
-func newState(d *digest) *state
+// newState returns a state for d, like that of a zero digest if zero.
+func newState(zero bool, d *digest) *state
 
 // once stores the hash of data in out.
 func once(data []byte, out *[Size]byte)
@@ -37,9 +37,18 @@ type digest struct {
 	*unused
 }
 
+// state returns the state of d. A digest that did not come from New, as
+// encoding/gob makes one to call UnmarshalBinary, gets it here.
+func (d *digest) state() *state {
+	if d.st == nil {
+		d.st = newState(true, d)
+	}
+	return d.st
+}
+
 func (d *digest) Reset() {
 	if d.st == nil {
-		d.st = newState(d)
+		d.st = newState(false, d)
 	} else {
 		reset(d.st)
 	}
@@ -48,7 +57,7 @@ func (d *digest) Reset() {
 func (d *digest) AppendBinary(b []byte) ([]byte, error) {
 	b = append(b, magic...)
 	var out [marshaledSize - len(magic)]byte
-	save(d.st, &out)
+	save(d.state(), &out)
 	return append(b, out[:]...), nil
 }
 
@@ -59,19 +68,19 @@ func (d *digest) UnmarshalBinary(b []byte) error {
 	if len(b) != marshaledSize {
 		return errors.New("crypto/md5: invalid hash state size")
 	}
-	load(d.st, b[len(magic):])
+	load(d.state(), b[len(magic):])
 	return nil
 }
 
 func (d *digest) Clone() (hash.Cloner, error) {
-	return &digest{st: clone(d.st)}, nil
+	return &digest{st: clone(d.state())}, nil
 }
 
 func (d *digest) Write(p []byte) (nn int, err error) {
 	if fips140only.Enforced() {
 		return 0, errors.New("crypto/md5: use of MD5 is not allowed in FIPS 140-only mode")
 	}
-	write(d.st, p)
+	write(d.state(), p)
 	return len(p), nil
 }
 
@@ -84,7 +93,7 @@ func (d *digest) checkSum() (hash [Size]byte) {
 	if fips140only.Enforced() {
 		panic("crypto/md5: use of MD5 is not allowed in FIPS 140-only mode")
 	}
-	sum(d.st, &hash)
+	sum(d.state(), &hash)
 	return
 }
 

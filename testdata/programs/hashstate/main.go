@@ -4,13 +4,16 @@
 package main
 
 import (
+	"bytes"
 	"crypto/md5"
 	"crypto/sha1"
 	"crypto/sha256"
 	"crypto/sha512"
 	"encoding"
+	"encoding/gob"
 	"fmt"
 	"hash"
+	"reflect"
 )
 
 type state interface {
@@ -63,5 +66,32 @@ func main() {
 		b[3] ^= 0x40
 		fmt.Println(h.(state).UnmarshalBinary(b))
 		fmt.Printf("%x\n", h.Sum(nil))
+	}
+
+	// encoding/gob makes the digest that UnmarshalBinary fills.
+	for _, h := range []hash.Hash{md5.New(), sha1.New(), sha256.New(), sha256.New224(), sha512.New()} {
+		h.Write(message(100))
+		gob.Register(h)
+		var buf bytes.Buffer
+		err := gob.NewEncoder(&buf).Encode(&h)
+		var g hash.Hash
+		if err == nil {
+			err = gob.NewDecoder(&buf).Decode(&g)
+		}
+		if err != nil {
+			fmt.Println(err)
+			continue
+		}
+		g.Write([]byte("more"))
+		h.Write([]byte("more"))
+		fmt.Printf("%x\n%x\n", h.Sum(nil), g.Sum(nil))
+	}
+	for _, h := range []hash.Hash{md5.New(), sha1.New(), sha256.New()} {
+		z := reflect.New(reflect.TypeOf(h).Elem()).Interface().(hash.Hash)
+		z.Write(message(70))
+		fmt.Printf("%x\n", z.Sum(nil))
+		b, err := z.(state).MarshalBinary()
+		fmt.Printf("%x %v\n", b, err)
+		z.Reset()
 	}
 }
