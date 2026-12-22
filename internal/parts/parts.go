@@ -33,7 +33,9 @@ package parts
 
 import (
 	"fmt"
+	"math/bits"
 	"math/rand/v2"
+	"slices"
 	"strings"
 
 	"github.com/goesm-dev/goesm/internal/lower"
@@ -46,32 +48,36 @@ func Split(mods []*lower.Module, entries []string) ([]*lower.Module, error) {
 	if len(entries) < 2 {
 		return mods, nil
 	}
-	return split(mods, entries, nil)
+	return split(mods, entries, chunkCost, nil)
 }
 
 // SplitAtRandom is Split for a program that has n more entries, each of
-// which uses some of its declarations chosen at random: goesm's tests run
-// their programs divided this way.
+// which uses some of its declarations chosen at random, and in which a chunk
+// costs little: goesm's tests run their programs divided this way.
 func SplitAtRandom(mods []*lower.Module, entries []string, n int, seed uint64) ([]*lower.Module, error) {
-	r := rand.New(rand.NewPCG(seed, 0))
-	return split(mods, entries, func(p *program) {
-		for i := range n {
-			// The first one uses the most, as what a declaration needs
-			// comes with it.
-			var from []*stmt
-			for _, m := range p.order {
-				for _, s := range m.stmts {
-					if s.name != "" && r.IntN(20<<(2*i)) == 0 {
-						from = append(from, s)
-					}
-				}
-			}
-			p.markFrom(nil, from)
-		}
-	})
+	return split(mods, entries, 100, func(p *program) { markAtRandom(p, n, seed) })
 }
 
-func split(mods []*lower.Module, entries []string, more func(*program)) ([]*lower.Module, error) {
+func markAtRandom(p *program, n int, seed uint64) {
+	r := rand.New(rand.NewPCG(seed, 0))
+	for i := range n {
+		// The first one uses the most, as what a declaration needs comes
+		// with it.
+		var from []*stmt
+		for _, m := range p.order {
+			for _, s := range m.stmts {
+				if s.name != "" && r.IntN(20<<(2*i)) == 0 {
+					from = append(from, s)
+				}
+			}
+		}
+		p.markFrom(nil, from)
+	}
+}
+
+// split divides the modules, for a cost of a chunk (merge), after more has
+// marked what further entries use.
+func split(mods []*lower.Module, entries []string, cost int, more func(*program)) ([]*lower.Module, error) {
 	p := &program{mods: map[string]*module{}, entries: entries}
 	for _, lm := range mods {
 		m, err := parse(lm)
@@ -93,6 +99,7 @@ func split(mods []*lower.Module, entries []string, more func(*program)) ([]*lowe
 	if more != nil {
 		more(p)
 	}
+	p.merge(cost)
 	for _, m := range p.order {
 		p.divide(m)
 	}
@@ -173,6 +180,7 @@ type stmt struct {
 	fixed       bool // stays with the initialization of the package
 	reassigned  bool // code that may run later assigns the variable it declares
 	entries     set
+	group       *group
 	part        *part
 }
 
@@ -203,16 +211,32 @@ func (s *set) add(i int) bool {
 	return true
 }
 
-func (s set) len() int {
+func (s set) len() int { return s.minus(nil) }
+
+// minus returns how many entries are in s and not in t.
+func (s set) minus(t set) int {
 	n := 0
-	for _, w := range s {
-		for ; w != 0; w &= w - 1 {
-			n++
+	for i, w := range s {
+		if i < len(t) {
+			w &^= t[i]
 		}
+		n += bits.OnesCount64(w)
 	}
 	return n
 }
 
+func (s set) union(t set) set {
+	if len(s) < len(t) {
+		s, t = t, s
+	}
+	u := slices.Clone(s)
+	for i, w := range t {
+		u[i] |= w
+	}
+	return u
+}
+
+// key is the same for two sets with the same entries.
 func (s set) key() string {
 	var b strings.Builder
 	for _, w := range s {

@@ -6,6 +6,8 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"unicode"
@@ -23,7 +25,8 @@ var update = flag.Bool("update", false, "write what Split returns to the files o
 // TestSplit divides small programs written the way the lowering writes
 // modules. A file of testdata has the modules of one as in/<path>.ts and
 // those that Split makes of them as out/<path>.ts; the lines "entries:" and
-// "after:" of its comment name its entries and set Module.After.
+// "after:" of its comment name its entries and set Module.After, and "cost:"
+// sets the cost of a chunk, which is 0 without it.
 func TestSplit(t *testing.T) {
 	files, err := filepath.Glob(filepath.Join("testdata", "*.txtar"))
 	if err != nil || len(files) == 0 {
@@ -37,6 +40,7 @@ func TestSplit(t *testing.T) {
 			}
 			var entries []string
 			after := map[string]string{}
+			cost := 0
 			for line := range strings.Lines(string(ar.Comment)) {
 				if s, ok := strings.CutPrefix(line, "entries:"); ok {
 					entries = strings.Fields(s)
@@ -44,6 +48,11 @@ func TestSplit(t *testing.T) {
 				if s, ok := strings.CutPrefix(line, "after:"); ok {
 					f := strings.Fields(s)
 					after[f[0]] = f[1]
+				}
+				if s, ok := strings.CutPrefix(line, "cost:"); ok {
+					if cost, err = strconv.Atoi(strings.TrimSpace(s)); err != nil {
+						t.Fatal(err)
+					}
 				}
 			}
 			var mods []*lower.Module
@@ -58,7 +67,7 @@ func TestSplit(t *testing.T) {
 					want[f.Name] = string(f.Data)
 				}
 			}
-			out, err := Split(mods, entries)
+			out, err := split(mods, entries, cost, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -284,7 +293,7 @@ func TestPositions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	mods, err := split(l.Mods, l.Entries, func(p *program) {
+	mods, err := split(l.Mods, l.Entries, 0, func(p *program) {
 		var all, some []*stmt
 		for _, m := range p.order {
 			for i, s := range m.stmts {
@@ -351,5 +360,70 @@ func addPositions(t *testing.T, counts map[string]int, path string, m *lower.Mod
 		}
 		name, _ := sm.Source(x.Source)
 		counts[fmt.Sprintf("%s: %s at %s:%d:%d", path, text, name, x.SrcLine+1, x.SrcCol+1)]++
+	}
+}
+
+// TestMerge merges the sets of entries of a program that has eight more
+// entries, each of which uses other declarations. The entries together load
+// less than before, counted with the cost of their chunks, an entry still
+// loads what its code needs, and it initializes no other packages.
+func TestMerge(t *testing.T) {
+	l, err := build.Lower(filepath.Join("..", "..", "testdata", "semantics"), []string{"./stdlibuse"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// load is what the entries load, and how many chunks there are.
+	load := func(p *program, cost int) (bytes, chunks int) {
+		groups := map[string]set{}
+		for _, m := range p.order {
+			for _, s := range m.stmts {
+				bytes += s.entries.len() * (s.end - s.start)
+				if s.entries.len() > 0 {
+					groups[s.entries.key()] = s.entries
+				}
+			}
+		}
+		for _, g := range groups {
+			bytes += g.len() * cost
+		}
+		return bytes, len(groups)
+	}
+	chunks := 0
+	for _, cost := range []int{0, 500, 4000, 50_000} {
+		var before int
+		var p *program
+		_, err := split(l.Mods, l.Entries, cost, func(q *program) {
+			p = q
+			markAtRandom(p, 8, 2)
+			before, _ = load(p, cost)
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		after, n := load(p, cost)
+		t.Logf("cost %d: %d chunks, %d of %d bytes", cost, n, after, before)
+		if cost == 0 {
+			if after != before {
+				t.Errorf("chunks that cost nothing: %d bytes, %d before", after, before)
+			}
+		} else if after >= before || n >= chunks {
+			t.Errorf("cost %d: %d chunks and %d bytes, not less than %d and %d", cost, n, after, chunks, before)
+		}
+		chunks = n
+		for _, m := range p.order {
+			for _, s := range m.stmts {
+				if s.entries.len() == 0 {
+					continue
+				}
+				for _, d := range slices.Concat(s.deps, s.root().together) {
+					if s.entries.minus(d.entries) > 0 {
+						t.Errorf("cost %d: %s of %s without %s of %s", cost, s.name, m.Path, d.name, d.mod.Path)
+					}
+				}
+				if m.evals && s.entries.minus(m.evaluated) > 0 {
+					t.Errorf("cost %d: %s of %s in entries that do not initialize the package", cost, s.name, m.Path)
+				}
+			}
+		}
 	}
 }
