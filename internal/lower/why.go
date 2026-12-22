@@ -50,46 +50,14 @@ type BlockingFunc struct {
 // pkgPath that block, in source order, each with the chain of calls that
 // makes it block. The program must have its entries set (SetEntries).
 func (p *Program) Blocking(pkgPath string) []BlockingFunc {
-	x := &explainer{bodies: map[any]funcBody{}}
-	var keys []any
-	for _, pkg := range p.Pkgs {
-		info := pkg.TypesInfo
-		own := pkg.PkgPath == pkgPath
-		for _, f := range pkg.Syntax {
-			ast.Inspect(f, func(n ast.Node) bool {
-				switch n := n.(type) {
-				case *ast.FuncDecl:
-					fn, _ := info.Defs[n.Name].(*types.Func)
-					if fn == nil {
-						return false
-					}
-					x.bodies[fn] = funcBody{info, n.Body, n.Name.Pos(), funcJSImport(n)}
-					if own {
-						keys = append(keys, fn)
-					}
-				case *ast.FuncLit:
-					x.bodies[n] = funcBody{info: info, body: n.Body, pos: n.Pos()}
-					if own {
-						keys = append(keys, n)
-					}
-				case *ast.RangeStmt:
-					x.bodies[n] = funcBody{info: info, body: n.Body, pos: n.Pos()}
-					if own {
-						keys = append(keys, n)
-					}
-				}
-				return true
-			})
-		}
-	}
-	p.whySteps(x)
+	p.whyOnce.Do(func() { p.why = p.explainBlocking() })
+	x := p.why
 	var out []BlockingFunc
-	for _, k := range keys {
+	for _, k := range x.keys[pkgPath] {
 		if !p.async[k] || p.syncOnly[k] {
 			continue
 		}
-		b := x.bodies[k]
-		f := BlockingFunc{Pos: p.Fset.Position(b.pos)}
+		f := BlockingFunc{Pos: p.Fset.Position(x.bodies[k].pos)}
 		seen := map[any]bool{}
 		for key := k; key != nil && !seen[key]; {
 			seen[key] = true
@@ -115,9 +83,41 @@ func (p *Program) Blocking(pkgPath string) []BlockingFunc {
 	return out
 }
 
+// explainBlocking explains what blocks in the whole program.
+func (p *Program) explainBlocking() *explainer {
+	x := &explainer{bodies: map[any]funcBody{}, keys: map[string][]any{}}
+	for _, pkg := range p.Pkgs {
+		info := pkg.TypesInfo
+		add := func(key any, b funcBody) {
+			x.bodies[key] = b
+			x.keys[pkg.PkgPath] = append(x.keys[pkg.PkgPath], key)
+		}
+		for _, f := range pkg.Syntax {
+			ast.Inspect(f, func(n ast.Node) bool {
+				switch n := n.(type) {
+				case *ast.FuncDecl:
+					fn, _ := info.Defs[n.Name].(*types.Func)
+					if fn == nil {
+						return false
+					}
+					add(fn, funcBody{info, n.Body, n.Name.Pos(), funcJSImport(n)})
+				case *ast.FuncLit:
+					add(n, funcBody{info: info, body: n.Body, pos: n.Pos()})
+				case *ast.RangeStmt:
+					add(n, funcBody{info: info, body: n.Body, pos: n.Pos()})
+				}
+				return true
+			})
+		}
+	}
+	p.whySteps(x)
+	return x
+}
+
 // An explainer holds what the explanations read besides the analysis.
 type explainer struct {
 	bodies map[any]funcBody // by unit key
+	keys   map[string][]any // of the units of each package, by its path
 
 	// steps has the units that block, by key, the functions that block
 	// whatever their tracked parameters hold (paramsync.go), by ownReason,

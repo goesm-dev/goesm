@@ -259,6 +259,10 @@ type Program struct {
 	importedEntries     map[string]bool
 	importedEntriesOnce sync.Once
 
+	// why explains what blocks (Blocking).
+	why     *explainer
+	whyOnce sync.Once
+
 	// TracksGoroutines is set when the program uses goroutine-local storage
 	// (runtime.GetTraceContextFromGLS and friends): async functions then
 	// restore the running goroutine after every await.
