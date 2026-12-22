@@ -4,7 +4,7 @@
 // are timed on.
 
 import { readFileSync } from "node:fs";
-import { create, toBinary } from "@bufbuild/protobuf";
+import { create, fromBinary, toBinary, toJsonString } from "@bufbuild/protobuf";
 import { ListTasksResponseSchema, TaskSchema } from "./gen/task/v1/task_pb.js";
 
 // fold mixes a value into a checksum, the same way for both sides.
@@ -195,6 +195,14 @@ function protomsg(m) {
   return out;
 }
 
+// The same lists in JSON.
+const jsonLists = encodedLists.map((b) => toJsonString(ListTasksResponseSchema, fromBinary(ListTasksResponseSchema, b)));
+function protojsonmsg(m) {
+  const out = [];
+  for (const s of jsonLists) out.push(m.Decode(s), m.Complete(s));
+  return out;
+}
+
 export const LIBS = [
   { name: "luxon", pkg: "datetime", lib: "luxon 3.7.2", run: datetime },
   { name: "neverthrow", pkg: "result", lib: "neverthrow 8.2.0", run: (m) => [m.Check(orderLines)] },
@@ -213,6 +221,7 @@ export const LIBS = [
   { name: "smol-toml", pkg: "invoice", lib: "smol-toml 1.9.1", run: (m) => [m.Open(invoiceToml), m.Resave(invoiceToml)] },
   { name: "@noble/post-quantum", pkg: "pqjwt", lib: "@noble/post-quantum 0.7.1 (ML-DSA-65)", run: pqjwt, setupModule: pqSetup },
   { name: "@bufbuild/protobuf", pkg: "protomsg", lib: "@bufbuild/protobuf 2.16.0", run: protomsg },
+  { name: "@bufbuild/protobuf (JSON)", pkg: "protojsonmsg", lib: "@bufbuild/protobuf 2.16.0", run: protojsonmsg },
 ];
 
 for (const l of LIBS) l.impl ??= l.pkg;

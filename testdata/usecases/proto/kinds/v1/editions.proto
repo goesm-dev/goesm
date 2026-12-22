@@ -1,0 +1,14 @@
+// The messages of libs/protojsonkinds in edition 2023.
+edition = "2023";
+package kinds.v1;
+option go_package = "usecases/gen/kinds/v1;kindsv1";
+
+message Edition {
+  string explicit = 1;
+  string implicit = 2 [features.field_presence = IMPLICIT];
+  int64 number = 3;
+  Edition nested = 4 [features.message_encoding = DELIMITED];
+  repeated Edition list = 5;
+  bytes raw = 6;
+  bytes implicit_raw = 7 [features.field_presence = IMPLICIT];
+}

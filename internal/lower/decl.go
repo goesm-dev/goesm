@@ -515,10 +515,10 @@ func (pe *pkgEmitter) emitFuncDecl(file *ast.File, fd *ast.FuncDecl) {
 	}
 	if fd.Body == nil || pe.std && natives.Override(fn.FullName()) {
 		// Standard library functions without a Go body (assembly,
-		// linkname, goesm replacements) are implemented by the runtime's
-		// natives.
+		// linkname, goesm replacements) and those of goesm's patches are
+		// implemented by the runtime's natives.
 		switch {
-		case !pe.std:
+		case !pe.std && !natives.PatchFile(pe.prog.Fset.Position(fd.Pos()).Filename):
 			pe.errorf(fd.Pos(), "function %s has no Go body (assembly or linkname); goesm implements such functions only for the standard library", fn.FullName())
 		case !goesmruntime.HasNative(fn.FullName()):
 			pe.errorf(fd.Pos(), "function %s has no Go body and no native implementation", fn.FullName())

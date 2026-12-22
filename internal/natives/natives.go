@@ -10,11 +10,14 @@
 //
 // A few patches are for packages of widely used modules, where a function
 // written for gc's memory layout is very slow under goesm. Modules come in
-// many versions, so such a patch applies only to a file that declares
-// everything the patch replaces (internal/loader's modulePatch); the
-// directory of the patch is the package's import path, without a version.
-// A module patch may import only packages the module's package already
-// depends on: the loader finds them by path among the packages it lists.
+// many versions, so the patches of a package apply only when its files
+// declare everything they replace and have what they rely on
+// (internal/loader's modulePatch); the directory of a patch is the package's
+// import path, without a version. A module patch may import only packages
+// the module's package already depends on: the loader finds them by path
+// among the packages it lists. What it adds to the package is named goesm...
+// or Goesm... (see Added), and it is written in the Go version of the oldest
+// go.mod it applies to, so without any, generics or range over integers.
 //
 // Functions declared without a body in a replacement, like the standard
 // library's own assembly and linkname declarations, are implemented by the
@@ -133,6 +136,19 @@ var patched = sync.OnceValue(func() map[string]map[string]bool {
 // Patched returns the names (as DeclNames reports them) of the declarations
 // that the patches of package importPath replace, or nil.
 func Patched(importPath string) map[string]bool { return patched()[importPath] }
+
+// Added reports whether a declaration of a module patch, by its name as
+// DeclNames gives it, is an addition to the package rather than a
+// replacement.
+func Added(name string) bool {
+	name = name[strings.LastIndexByte(name, '.')+1:]
+	return strings.HasPrefix(name, "goesm") || strings.HasPrefix(name, "Goesm")
+}
+
+// PatchFile reports whether filename, a position's, is a patch's.
+func PatchFile(filename string) bool {
+	return strings.HasPrefix(filename, "goesm/natives/patch/")
+}
 
 // DeclNames returns the names a top-level declaration declares: "F" for a
 // function, "T.M" for a method of T or *T, and the names of types, variables

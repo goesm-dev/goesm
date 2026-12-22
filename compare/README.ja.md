@@ -18,6 +18,7 @@ Web アプリが普段は人気の JavaScript ライブラリに任せる処理�
 | [smol-toml](https://github.com/squirrelchat/smol-toml) 1.9.1 | [`invoice`](invoice/invoice.go)、[go-toml](https://github.com/pelletier/go-toml) v2 を使う | 明細 40 行と領収書を持つ請求書を TOML から型付きの値に読み、合計を出し、TOML に書き戻す |
 | [@noble/post-quantum](https://github.com/paulmillr/noble-post-quantum) 0.7.1 | [`pqjwt`](pqjwt/pqjwt.go)、`crypto/mldsa` を使う | シードから ML-DSA-65 の鍵を作り、その鍵で署名した JWT を発行し、10 個のトークンを検証する |
 | [@bufbuild/protobuf](https://github.com/bufbuild/protobuf-es) 2.16.0 | [`protomsg`](protomsg/protomsg.go)、protobuf-go を使う | protobuf のバイナリ形式の応答 20 件を生成された型に読み、要約し、タスクを完了にして再びエンコードする |
+| 同上 | [`protojsonmsg`](protojsonmsg/protojsonmsg.go)、protojson を使う | JSON の応答で同じことをする |
 
 フレームワークについては、ページが最も依存する部分を比べる。React はレンダリング、VitePress と Astro は Markdown のレンダラー、Vue はリアクティビティ、Tailwind はページのクラス名を CSS にするコンパイラを対象にする。Go 側は、ネイティブのプログラム向けに書くのと同じ普通の Go のコードである。`%w` 付きの `fmt.Errorf`、`time.Parse`、生成された protobuf の型、`html/template` を使う。Go には比べられるリアクティビティの仕組みがないため、`reactive` はこの比較のために Vue 3.5 と同じアルゴリズムで書いたものである。計算が読む ref や computed の一覧と、ref や computed を購読する計算の一覧は、同じリンクをつないだ双方向リストであり、リンクは版数を持つ。このため、前回と同じものを読んだ計算はリンクを再利用し、読んだものが変わっていない computed は再計算しない。`utility` も同様にこの比較のために書いたものである。テーマの CSS を読み、Tailwind と同じ方法でユーティリティを組み立てる。Tailwind の静的なユーティリティ、静的なバリアント、プロパティの並び順は、[js/gen-utility.mjs](js/gen-utility.mjs) が tailwindcss のパッケージから生成する表から読む。対象は一般的なページが使うユーティリティと、値を取らないバリアントである。`group-*`、`peer-*`、`not-*`、`max-*` などの複合的なバリアントや値を取るバリアントは扱わない。JavaScript 側はライブラリの通常の API を使う。Markdown のレンダラーはいくつかの文字のエスケープの仕方が異なるため、そのエスケープを戻してから HTML を比べる。入力と処理は [js/libs.mjs](js/libs.mjs) に、JavaScript 版は [js/impl/](js/impl) にある。
 
@@ -43,6 +44,7 @@ Web アプリが普段は人気の JavaScript ライブラリに任せる処理�
 | smol-toml | `invoice` | 100.9 KiB | 6.6 KiB | 15.26× |
 | @noble/post-quantum | `pqjwt` | 101.9 KiB | 9.5 KiB | 10.69× |
 | @bufbuild/protobuf | `protomsg` | 197.5 KiB | 18.1 KiB | 10.92× |
+| @bufbuild/protobuf (JSON) | `protojsonmsg` | 221.4 KiB | 27.3 KiB | 8.12× |
 
 | 比較対象 | node 26.10.0 goesm | node 26.10.0 JS | 比 | bun 1.4.2 goesm | bun 1.4.2 JS | 比 |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -61,6 +63,7 @@ Web アプリが普段は人気の JavaScript ライブラリに任せる処理�
 | smol-toml | 6.0 ms | 0.91 ms | 6.63× | 10 ms | 0.68 ms | 14.88× |
 | @noble/post-quantum | 55 ms | 28 ms | 1.99× | 46 ms | 46 ms | 1.01× |
 | @bufbuild/protobuf | 14 ms | 1.9 ms | 7.31× | 9.8 ms | 1.9 ms | 5.22× |
+| @bufbuild/protobuf (JSON) | 1.6 ms | 2.7 ms | 0.61× | 1.8 ms | 2.3 ms | 0.78× |
 <!-- compare:end -->
 
 サイズは minify した ES モジュールのバンドルを gzip のレベル 9 で圧縮したものである。時間は、ウォームアップ後に処理を 1 回実行した時間の中央値である。connect-es の処理では、エンコード済みの応答を返す `fetch` を同じプロセス内に置く。このため、計測するのはクライアントの処理だけ、すなわちリクエストのエンコード、プロトコルの処理、応答のデコードである。

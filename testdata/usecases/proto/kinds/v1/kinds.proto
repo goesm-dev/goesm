@@ -1,0 +1,172 @@
+// Messages with every kind of field, for libs/protojsonkinds.
+syntax = "proto3";
+package kinds.v1;
+import "google/protobuf/any.proto";
+import "google/protobuf/duration.proto";
+import "google/protobuf/empty.proto";
+import "google/protobuf/field_mask.proto";
+import "google/protobuf/struct.proto";
+import "google/protobuf/timestamp.proto";
+import "google/protobuf/wrappers.proto";
+import "kinds/v1/legacy.proto";
+option go_package = "usecases/gen/kinds/v1;kindsv1";
+
+enum Color {
+  option allow_alias = true;
+  COLOR_UNSPECIFIED = 0;
+  COLOR_RED = 1;
+  COLOR_CRIMSON = 1;
+  COLOR_BLUE = 2;
+  COLOR_NEGATIVE = -7;
+}
+
+message Scalars {
+  double d = 1;
+  float f = 2;
+  int32 i32 = 3;
+  int64 i64 = 4;
+  uint32 u32 = 5;
+  uint64 u64 = 6;
+  sint32 s32 = 7;
+  sint64 s64 = 8;
+  fixed32 x32 = 9;
+  fixed64 x64 = 10;
+  sfixed32 sx32 = 11;
+  sfixed64 sx64 = 12;
+  bool b = 13;
+  string s = 14;
+  bytes raw_bytes = 15;
+  Color color = 16;
+}
+
+message Optionals {
+  optional double d = 1;
+  optional float f = 2;
+  optional int32 i32 = 3;
+  optional int64 i64 = 4;
+  optional uint32 u32 = 5;
+  optional uint64 u64 = 6;
+  optional bool b = 7;
+  optional string s = 8;
+  optional bytes raw = 9;
+  optional Color color = 10;
+  optional Scalars msg = 11;
+  optional google.protobuf.NullValue nothing = 12;
+}
+
+message Lists {
+  repeated double d = 1;
+  repeated float f = 2;
+  repeated int32 i32 = 3;
+  repeated int64 i64 = 4;
+  repeated uint32 u32 = 5;
+  repeated uint64 u64 = 6;
+  repeated bool b = 7;
+  repeated string s = 8;
+  repeated bytes raw = 9;
+  repeated Color colors = 10;
+  repeated Scalars msgs = 11;
+  repeated google.protobuf.Timestamp times = 12;
+  repeated google.protobuf.Value values = 13;
+}
+
+message Maps {
+  map<string, string> ss = 1;
+  map<int32, int64> i32 = 2;
+  map<int64, double> i64 = 3;
+  map<uint32, bool> u32 = 4;
+  map<uint64, bytes> u64 = 5;
+  map<bool, Color> b = 6;
+  map<sint64, Scalars> msgs = 7;
+  map<string, google.protobuf.Value> values = 8;
+  map<fixed32, google.protobuf.Duration> x32 = 9;
+}
+
+message OneOf {
+  string before = 1;
+  oneof choice {
+    string text = 2;
+    int32 number = 3;
+    bytes data = 4;
+    Color color = 5;
+    Scalars scalars = 6;
+    google.protobuf.Timestamp time = 7;
+    google.protobuf.NullValue null = 8;
+    google.protobuf.Value value = 9;
+    double ratio = 10;
+  }
+  oneof second_choice {
+    bool yes = 11;
+    google.protobuf.Empty empty = 12;
+  }
+  string after = 13;
+}
+
+message Known {
+  google.protobuf.Timestamp timestamp = 1;
+  google.protobuf.Duration duration = 2;
+  google.protobuf.FieldMask mask = 3;
+  google.protobuf.Struct struct = 4;
+  google.protobuf.Value value = 5;
+  google.protobuf.ListValue list = 6;
+  google.protobuf.Empty empty = 7;
+  google.protobuf.DoubleValue double_value = 8;
+  google.protobuf.FloatValue float_value = 9;
+  google.protobuf.Int64Value int64_value = 10;
+  google.protobuf.UInt64Value uint64_value = 11;
+  google.protobuf.Int32Value int32_value = 12;
+  google.protobuf.UInt32Value uint32_value = 13;
+  google.protobuf.BoolValue bool_value = 14;
+  google.protobuf.StringValue string_value = 15;
+  google.protobuf.BytesValue bytes_value = 16;
+  google.protobuf.NullValue null = 17;
+}
+
+// Everything nests the others, itself included, and has more than 32 fields
+// with the numbers out of order.
+message Everything {
+  Scalars scalars = 40;
+  Optionals optionals = 2;
+  Lists lists = 3;
+  Maps maps = 4;
+  OneOf one_of = 5;
+  Known known = 6;
+  Everything child = 7;
+  repeated Everything children = 8;
+  string renamed = 9 [json_name = "other-name"];
+  string swap_a = 10 [json_name = "swap_b"];
+  string swap_b = 11 [json_name = "swap_a"];
+  int32 f12 = 12;
+  int32 f13 = 13;
+  int32 f14 = 14;
+  int32 f15 = 15;
+  int32 f16 = 16;
+  int32 f17 = 17;
+  int32 f18 = 18;
+  int32 f19 = 19;
+  int32 f20 = 20;
+  int32 f21 = 21;
+  int32 f22 = 22;
+  int32 f23 = 23;
+  int32 f24 = 24;
+  int32 f25 = 25;
+  int32 f26 = 26;
+  int32 f27 = 27;
+  int32 f28 = 28;
+  int32 f29 = 29;
+  int32 f30 = 30;
+  int32 f31 = 31;
+  int32 f32 = 32;
+  int32 f33 = 33;
+  string LAST_field = 1;
+}
+
+// Mixed holds the messages that goesm leaves to protojson's own code.
+message Mixed {
+  string name = 1;
+  Scalars scalars = 2;
+  google.protobuf.Any any = 3;
+  Extendable extendable = 4;
+  Needy needy = 5;
+  WithGroup group = 6;
+}
