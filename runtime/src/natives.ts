@@ -623,6 +623,44 @@ export function native$strings$joinAll(elems: S<string>, sep: string): string {
   return a.slice(elems.$offset, elems.$offset + elems.$length).join(sep);
 }
 
+// strings.HasPrefix, HasSuffix, Index and LastIndex, and Count of a
+// substring that is not empty (see the patches of internal/stringslite and
+// strings).
+export function native$internal$stringslite$hasPrefix(s: string, prefix: string): boolean {
+  return s.startsWith(prefix);
+}
+export function native$internal$stringslite$hasSuffix(s: string, suffix: string): boolean {
+  return s.endsWith(suffix);
+}
+export function native$internal$stringslite$indexString(s: string, substr: string): number {
+  return s.indexOf(substr);
+}
+export function native$strings$lastIndexString(s: string, substr: string): number {
+  return s.lastIndexOf(substr);
+}
+export function native$strings$countString(s: string, substr: string): number {
+  let n = 0;
+  for (let i = s.indexOf(substr); i >= 0; i = s.indexOf(substr, i + substr.length)) n++;
+  return n;
+}
+
+// strings.Replace of old, not empty, by new_, everywhere (see the strings
+// patch). A "$" in the replacement is a pattern for replaceAll, "$$" is "$".
+export function native$strings$replaceString(s: string, old: string, new_: string): string {
+  return s.replaceAll(old, new_.indexOf("$") < 0 ? new_ : new_.replaceAll("$", "$$$$"));
+}
+
+// strings.Replace of the first n instances of old, not empty (see the
+// strings patch).
+export function native$strings$replaceFirst(s: string, old: string, new_: string, n: number): string {
+  let r = "", start = 0;
+  for (let i; n > 0 && (i = s.indexOf(old, start)) >= 0; n--) {
+    r += s.substring(start, i) + new_;
+    start = i + old.length;
+  }
+  return start === 0 ? s : r + s.substring(start);
+}
+
 // strings.TrimSpace's ASCII part (see the strings patch): the engine's
 // trim, whose white space below 256 is Go's ASCII white space and the byte
 // 0xA0, which a Go string can hold alone and the loop leaves alone.
