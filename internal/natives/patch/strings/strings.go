@@ -16,7 +16,12 @@
 // LastIndex, Count, IndexRune and Replace search with the engine's indexOf
 // and lastIndexOf, as Index does (see the patch of internal/stringslite),
 // instead of hashing or a loop over the bytes, and Replace without a limit
-// is the engine's replaceAll.
+// is the engine's replaceAll. IndexAny searches with a RegExp of chars, and
+// Trim, TrimLeft, TrimRight and LastIndexAny look for each rune at an end
+// in the cutset, where Go fills a table of 256 booleans, an array of its own
+// in JavaScript, at each call. Fields of an ASCII string and Repeat are the
+// engine's match and repeat, EqualFold compares ASCII in the runtime, and
+// FieldsFunc slices the fields as it finds them.
 package strings
 
 import (
@@ -129,6 +134,160 @@ func Replace(s, old, new string, n int) string {
 	return b.String()
 }
 
+// IndexAny returns the index of the first instance of any Unicode code point
+// from chars in s, or -1 if no Unicode code point from chars is present in s.
+func IndexAny(s, chars string) int { return indexAny(s, chars) }
+
+// LastIndexAny returns the index of the last instance of any Unicode code
+// point from chars in s, or -1 if no Unicode code point from chars is
+// present in s.
+func LastIndexAny(s, chars string) int { return lastIndexAny(s, chars) }
+
+// Trim returns a slice of the string s with all leading and
+// trailing Unicode code points contained in cutset removed.
+func Trim(s, cutset string) string { return trimAny(s, cutset, true, true) }
+
+// TrimLeft returns a slice of the string s with all leading
+// Unicode code points contained in cutset removed.
+//
+// To remove a prefix, use [TrimPrefix] instead.
+func TrimLeft(s, cutset string) string { return trimAny(s, cutset, true, false) }
+
+// TrimRight returns a slice of the string s, with all trailing
+// Unicode code points contained in cutset removed.
+//
+// To remove a suffix, use [TrimSuffix] instead.
+func TrimRight(s, cutset string) string { return trimAny(s, cutset, false, true) }
+
+// TrimRightFunc returns a slice of the string s with all trailing
+// Unicode code points c satisfying f(c) removed.
+func TrimRightFunc(s string, f func(rune) bool) string {
+	i := lastIndexFunc(s, f, false)
+	switch {
+	case i < 0:
+		return ""
+	case s[i] < utf8.RuneSelf:
+		return s[:i+1]
+	}
+	_, wid := utf8.DecodeRuneInString(s[i:])
+	return s[:i+wid]
+}
+
+// lastIndexFunc is the same as LastIndexFunc except that if
+// truth==false, the sense of the predicate function is
+// inverted.
+func lastIndexFunc(s string, f func(rune) bool, truth bool) int {
+	for i := len(s); i > 0; {
+		r, size := rune(s[i-1]), 1
+		if r >= utf8.RuneSelf {
+			r, size = utf8.DecodeLastRuneInString(s[:i])
+		}
+		i -= size
+		if f(r) == truth {
+			return i
+		}
+	}
+	return -1
+}
+
+// Fields splits the string s around each instance of one or more consecutive white space
+// characters, as defined by [unicode.IsSpace], returning a slice of substrings of s or an
+// empty slice if s contains only white space. Every element of the returned slice is
+// non-empty. Unlike [Split], leading and trailing runs of white space characters
+// are discarded.
+func Fields(s string) []string {
+	if isASCII(s) {
+		return fieldsASCII(s)
+	}
+	return FieldsFunc(s, unicode.IsSpace)
+}
+
+// FieldsFunc splits the string s at each run of Unicode code points c satisfying f(c)
+// and returns an array of slices of s. If all code points in s satisfy f(c) or the
+// string is empty, an empty slice is returned. Every element of the returned slice is
+// non-empty. Unlike [SplitFunc], leading and trailing runs of code points
+// satisfying f(c) are discarded.
+//
+// FieldsFunc makes no guarantees about the order in which it calls f(c)
+// and assumes that f always returns the same value for a given c.
+func FieldsFunc(s string, f func(rune) bool) []string {
+	a := []string{}
+	start := -1 // the start of the field, if >= 0
+	for i, r := range s {
+		if f(r) {
+			if start >= 0 {
+				a = append(a, s[start:i])
+				start = -1
+			}
+		} else if start < 0 {
+			start = i
+		}
+	}
+	if start >= 0 {
+		a = append(a, s[start:])
+	}
+	return a[:len(a):len(a)]
+}
+
+// Repeat returns a new string consisting of count copies of the string s.
+//
+// It panics if count is negative or if the result of (len(s) * count)
+// overflows.
+func Repeat(s string, count int) string {
+	if count < 0 {
+		panic("strings: negative Repeat count")
+	}
+	if len(s) > 0 && count > maxInt/len(s) {
+		panic("strings: Repeat output length overflow")
+	}
+	return repeatString(s, count)
+}
+
+// EqualFold reports whether s and t, interpreted as UTF-8 strings,
+// are equal under simple Unicode case-folding, which is a more general
+// form of case-insensitivity.
+func EqualFold(s, t string) bool {
+	i := equalFoldASCII(s, t)
+	if i < 0 {
+		return i == -1
+	}
+	// s[i] or t[i] is not ASCII.
+	s, t = s[i:], t[i:]
+	for _, sr := range s {
+		if len(t) == 0 {
+			return false
+		}
+		tr, size := utf8.DecodeRuneInString(t)
+		t = t[size:]
+		if tr == sr {
+			continue
+		}
+		// SimpleFold(x) returns the next equivalent rune > x or wraps
+		// around to smaller values.
+		if tr < sr {
+			tr, sr = sr, tr
+		}
+		r := unicode.SimpleFold(sr)
+		for r != sr && r < tr {
+			r = unicode.SimpleFold(r)
+		}
+		if r != tr {
+			return false
+		}
+	}
+	return len(t) == 0
+}
+
+func indexAny(s, chars string) int
+func lastIndexAny(s, chars string) int
+func trimAny(s, cutset string, left, right bool) string
+func fieldsASCII(s string) []string
+func repeatString(s string, count int) string
+
+// equalFoldASCII returns -1 if s and t are ASCII and equal under case
+// folding, -2 if they differ before any byte that is not ASCII, and
+// otherwise the index of the first such byte.
+func equalFoldASCII(s, t string) int
 func countString(s, substr string) int
 func lastIndexString(s, substr string) int
 func replaceString(s, old, new string) string

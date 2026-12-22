@@ -704,6 +704,110 @@ export function native$strings$trimUnicodeSpace(s: string): string {
   return s.substring(lo, hi);
 }
 
+// strings.IndexAny, LastIndexAny, Trim, TrimLeft and TrimRight (see the
+// strings patch). A valid UTF-8 sequence in a string is the rune the Go
+// functions decode there, so it is looked for in the set as a substring.
+// inSet reports whether set has the rune r, of width w, at s[i]: a rune
+// U+FFFD, also an invalid byte, is in it if set has any of these.
+function inSet(set: string, s: string, i: number, r: number, w: number): boolean {
+  if (r !== 0xfffd) return set.indexOf(w === 1 ? s[i] : s.substring(i, i + w)) >= 0;
+  for (let j = 0; j < set.length; j += $R.r1) if (decodeRuneAt(set, j) === r) return true;
+  return false;
+}
+
+// lastRuneAt is decodeRuneAt for the rune that ends at s[hi].
+function lastRuneAt(s: string, hi: number): number {
+  const c = s.charCodeAt(hi - 1);
+  if (c >= 0x80) {
+    let k = 2;
+    while (k < 4 && (s.charCodeAt(hi - k) & 0xc0) === 0x80) k++;
+    const r = k <= hi ? decodeRuneAt(s, hi - k) : 0;
+    if ($R.r1 === k && k <= hi) return r;
+  }
+  $R.r1 = 1;
+  return c < 0x80 ? c : 0xfffd;
+}
+
+// anyREs are the RegExps of the sets IndexAny searched for lately, most of
+// which are constants of the program: a character class of the ASCII bytes
+// and the other runes' bytes, null if the set has U+FFFD or an invalid
+// byte.
+const anyREs = new Map<string, RegExp | null>();
+function anyRE(set: string): RegExp | null {
+  let re = anyREs.get(set);
+  if (re !== undefined) return re;
+  let bytes = "", runes = "";
+  re = null;
+  for (let i = 0; i < set.length; i += $R.r1) {
+    const r = decodeRuneAt(set, i);
+    if (r === 0xfffd) break;
+    if (r < 0x80) bytes += "\\x" + (r < 16 ? "0" : "") + r.toString(16);
+    else runes += "|" + set.substring(i, i + $R.r1);
+    if (i + $R.r1 === set.length) re = new RegExp(bytes === "" ? runes.substring(1) : "[" + bytes + "]" + runes);
+  }
+  if (anyREs.size >= 100) anyREs.clear();
+  anyREs.set(set, re);
+  return re;
+}
+
+export function native$strings$indexAny(s: string, chars: string): number {
+  if (chars === "" || s === "") return -1;
+  const re = anyRE(chars);
+  if (re !== null) return s.search(re);
+  for (let i = 0, w; i < s.length; i += w) {
+    const r = decodeRuneAt(s, i);
+    w = $R.r1;
+    if (inSet(chars, s, i, r, w)) return i;
+  }
+  return -1;
+}
+export function native$strings$lastIndexAny(s: string, chars: string): number {
+  for (let i = s.length; i > 0;) {
+    const r = lastRuneAt(s, i), w = $R.r1;
+    i -= w;
+    if (inSet(chars, s, i, r, w)) return i;
+  }
+  return -1;
+}
+export function native$strings$trimAny(s: string, cutset: string, left: boolean, right: boolean): string {
+  let lo = 0, hi = s.length;
+  // The right end first, as Go does, which matters for a rune cut off by
+  // the removal of an invalid byte.
+  while (right && hi > 0) {
+    const r = lastRuneAt(s, hi), w = $R.r1;
+    if (!inSet(cutset, s, hi - w, r, w)) break;
+    hi -= w;
+  }
+  while (left && lo < hi) {
+    let r = decodeRuneAt(s, lo), w = $R.r1;
+    if (lo + w > hi) (r = 0xfffd), (w = 1);
+    if (!inSet(cutset, s, lo, r, w)) break;
+    lo += w;
+  }
+  return s.substring(lo, hi);
+}
+
+// strings.Fields of an ASCII string, Repeat, and EqualFold up to the first
+// byte that is not ASCII (see the strings patch).
+export function native$strings$fieldsASCII(s: string): S<string> {
+  return sliceLit((s.match(/[^\t-\r ]+/g) as string[] | null) ?? []);
+}
+export function native$strings$repeatString(s: string, n: number): string {
+  return s.repeat(n);
+}
+export function native$strings$equalFoldASCII(s: string, t: string): number {
+  const n = Math.min(s.length, t.length);
+  for (let i = 0; i < n; i++) {
+    const a = s.charCodeAt(i), b = t.charCodeAt(i);
+    if ((a | b) >= 0x80) return i;
+    if (a !== b) {
+      const l = a | 0x20;
+      if (l !== (b | 0x20) || l < 0x61 || l > 0x7a) return -2;
+    }
+  }
+  return s.length === t.length ? -1 : -2;
+}
+
 // strings.Split with an empty separator (see the strings patch): the
 // string's runes as DecodeRuneInString reads them, an invalid byte alone.
 export function native$strings$explodeAll(s: string): S<string> {
