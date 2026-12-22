@@ -891,6 +891,9 @@ func (pe *pkgEmitter) exportOut(t types.Type, x string) string {
 		return x
 	}
 	if n, ok := types.Unalias(t).(*types.Named); ok && isJSValue(t) && n.Obj().Name() == "Value" {
+		if strings.HasPrefix(x, "await ") {
+			x = "(" + x + ")" // the field of the value, not of the Promise
+		}
 		return "$rt.fromRef(" + x + ".ref)"
 	}
 	if isHTTPHandler(t) {

@@ -242,6 +242,10 @@ type Program struct {
 	// dialer of its own (HTTPDialers).
 	httpDialers     bool
 	httpDialersOnce sync.Once
+	// protoUsed is what the program's messages use of the protobuf runtime
+	// (protoUse).
+	protoUsed    *protoUse
+	protoUseOnce sync.Once
 	// recovers are the declared functions that call recover (Recovers).
 	recovers     map[*types.Func]bool
 	recoversOnce sync.Once
@@ -295,6 +299,7 @@ func (p *Program) SetEntries(paths []string) {
 	for _, e := range paths {
 		p.Entries[e] = true
 	}
+	p.protoUse() // which changes the syntax the analyses go through
 	p.analyzeBlocking()
 	p.refineBlocking()
 }

@@ -10,6 +10,7 @@ v0.0.1-beta.9 以降に `main` に入った変更です。差分は [v0.0.1-beta
 
 ### バンドルサイズ
 
+- protobuf のメッセージを使うプログラムは、protobuf のランタイムのうち、自分のメッセージが使う部分だけを持つようになりました。1 つの Connect サービスのクライアントは minify 後 1.51 MB から 1.29 MB (gzip で 365 KB から 330 KB、`TestUseCaseWebClient`)、1 つの Connect サービスを動かす Worker は 1.44 MB から 1.21 MB (349 KB から 314 KB、`TestUseCaseWorker`)、メッセージをデコードしてエンコードするプログラムは 780 KB から 542 KB (173 KB から 133 KB、`compare/protomsg`) になります。ランタイムはメッセージの種類を reflection で見分けるので、どのプログラムも、最初の protobuf API のメッセージとその descriptor を導くコード、opaque API、遅延してデコードする field、extension、`dynamicpb` のような別の実装のメッセージ、18 種類の kind の field (単独、optional、リスト、map、extension のそれぞれ) のコードを持っていました。goesm はこれらをプログラムの型と struct tag から探し、使っていないものを除きます (`internal/lower/protouse.go`)。
 - 標準エラー出力に書くだけのプログラムが、`internal/poll`、`syscall` のファイル、そのエラー文を伴う `os.File` を残さなくなりました。`http.Get` は minify 後 408 KB から 372 KB (gzip で 117.0 KB から 106.9 KB、`TestBundleSize/httpget`)、1 つの Connect サービスのクライアントは 1.54 MB から 1.50 MB (370 KB から 357 KB)、`log.Printf` と `fmt.Fprintf(os.Stderr, ...)` でログを書くパッケージは 162 KB から 119 KB (48.6 KB から 35.9 KB、`TestBundleSize/logs`) になります。
   - `log` パッケージの標準の logger は、`fmt.Println` が標準出力に書くのと同じく、ホストの標準エラー出力に直接書きます。`log.Writer()` は今までどおり `os.Stderr` を返します。`net/http` もこの logger でログを書きます。
   - `os.Stdout` と `os.Stderr` への `fmt.Fprint`、`Fprintln`、`Fprintf` を、`Print`、`Println`、`Printf` と同じ形に変換します。以前からそうする意図のコードはありましたが、比べる名前を誤っていたため、変換されていませんでした。
@@ -48,6 +49,7 @@ v0.0.1-beta.9 以降に `main` に入った変更です。差分は [v0.0.1-beta
 
 ### 性能
 
+- 戻り値として、または `any` に入って JavaScript に渡る Go の関数は、クロージャー 2 つと `WeakMap` のエントリーではなく、クロージャー 1 つで包みます。引数が 1 つ以下の関数は、引数の配列を作らずに呼びます。`any` に入った `*Box[int]` のように、渡るときにメソッドを付けるハンドルは、メソッドごとの包みを持つ代わりに、同じ型のハンドルとメソッドを共有します。ページのコンポーネント 1 つにあたるもの（ルックアップ関数と、それを通して取り出した関数 3 つ、ハンドル 1 つ）の準備は、Node.js で 12.2 µs から 1.3 µs に、Bun で 6.3 µs から 1.6 µs に、使うメモリーは 3.3 KB から 1.4 KB になりました。これが 10,000 個あるときのフル GC は Node.js で 31 ms から 9 ms に、`func(string) string` の呼び出しは 41 ns から 23 ns に（Bun では 79 ns から 35 ns に）なりました。
 - 構造体と配列を slice に append するときのコピーが減ります (`testdata/programs/structmoves`)。`x = append(x, v)` が作り、ほかから参照されていない slice は、要素をコピーせずに伸びます。これまでは、大きな slice になるまでに各要素を 4〜5 回コピーしていました。ループの中で値を詰めて最後に `append` する変数のように、ローカルの構造体や配列の変数の最後の使用では、値をコピーせずに渡します。値全体を使う range 変数は、使うところでだけコピーするので、一部の要素だけを残すループはほかの要素をコピーしません。2 つの整数の構造体を 1,000 個 append することを 300 回繰り返す処理は、Node.js で 6.7 ms が 3.6 ms に、Bun で 22.5 ms が 9.8 ms になります。1,000 個の構造体から一部を選ぶことを 200 回繰り返す処理は、Node.js で 5.8 ms が 3.6 ms に、Bun で 13.4 ms が 7.7 ms になります。
 - ローカルの slice 変数とエクスポートされない slice のフィールドの `x = x[i:j]`（スタックやキューの pop）は、ほかに header を持つものがない間、`x = append(x, ...)` と同じように、新しい header を作らずその場で header を変えます。構造体と配列の slice も、その場で追加と切り詰めをします (`testdata/programs/resliceinplace`)。`q = q[1:]` で先頭を取り出して append することを 200,000 回繰り返すキューは、Node.js で 4.2 ms が 3.1 ms に、Bun で 4.3 ms が 3.1 ms になります。トークンごとに構造体を append する字句解析は、Node.js で 1.8 ms が 1.4 ms に、Bun で 2.9 ms が 2.1 ms になります。
 - 構造体・配列・インターフェースをキーにする map は、フィールドごとに文字列を作らずにキーをハッシュします。点のような 2 つの整数の構造体は、どちらも 2^25 未満なら 1 つの数値になります。フィールドが 1 つの構造体はそのフィールドの値、`[32]byte` のようなダイジェストはバイト列の文字列、`any` のキーに入った `string`・`int`・`bool` は値そのものになり、その他の構造体と配列はフィールドをつないだ 1 つの文字列になります。検索、`ok` 付きの検索、`delete` はキーをコピーしません。ポインタをキーにする map は、文字列をキーにする map と同じく値を直接持ちます。キーだけの `range` は、要素ごとの配列を作りません (`testdata/programs/mapkeys`)。`map[point]bool` で格子の上を 30,000 歩進む処理は、Node.js で 34 ms が 2.7 ms に、Bun で 24 ms が 2.1 ms になります。`map[any]int` の 40,000 回の更新は、Node.js で 20 ms が 1.9 ms に、Bun で 18 ms が 1.6 ms になります。`map[string]struct{}` のキーの `range` は、Node.js で 1.3 ms が 0.54 ms に、Bun で 1.7 ms が 0.55 ms になります。
@@ -93,6 +95,8 @@ v0.0.1-beta.9 以降に `main` に入った変更です。差分は [v0.0.1-beta
 
 ### 修正
 
+- protobuf の opaque API (Go での edition 2024 の標準) のメッセージのうち、メッセージの repeated field を持つものを、エンコード、デコード、マージ、比較できるようになりました。protobuf のランタイムは、この field の `*[]*T` が指すスライスを `[]pointer` として読みます。goesm はスライス自体を持つ field でしかこの読み方ができず、"unsafe pointer arithmetic on a pointer that does not point into a struct or array" という panic を起こしていました (`testdata/usecases/libs/protoopaque`。遅延してデコードする field も確かめています)。
+- `[]*T` の field を別の型として読むポインタ (protobuf の `(*[]pointer)(p)` など) は、`unsafe.Pointer` に戻したとき、その field のアドレスになります。以前は field のアドレスと比べると等しくならず、アドレスの計算は panic し、`*[]*T` に変換し直しても別の型のまま読んでいました (`testdata/programs/unsafeoffsets`)。
 - JavaScript が `any` 型の引数に渡すハンドルを、中の値の method を使って出力するようになりました。プログラム自身がハンドルの型の値を interface 型に変換していないと、fmt は `String` method を持つ型のフィールドを `&{0}` のように元の値のまま出力していました (`testdata/semantics/jspassback`)。
 - ビルドの実行中に編集されたファイルについて、モジュールキャッシュが誤った module を残さないようになりました。goesm はファイルを parse したあと、キャッシュのキーを作るためにもう一度ファイルを読んでいたので、古い内容の module が新しい内容のキーで保存されていました。エディターが続けて 2 回保存すると、開発サーバーは、再起動しても、次にファイルが変わるまで 1 回目の保存の内容を表示し続けました。キーは parse した内容から作るようになり、そのあとで lowering が読むファイル (埋め込むファイルと source map の元のファイル) がキーのときと同じ場合にだけ、module を保存します。
 - 別の関数型への変換を通して呼ぶ関数リテラル (`handler(func(n int) string { ... })(1)`) と、直接 range する関数リテラル (`for x := range func(yield func(int) bool) { ... }`) をビルドできるようになりました。goesm が生成するアロー関数を括弧で囲んでいなかったため、esbuild がその module を拒否していました。
@@ -114,6 +118,7 @@ v0.0.1-beta.9 以降に `main` に入った変更です。差分は [v0.0.1-beta
 
 ### JS calling ABI
 
+- ブロックすることがあり、`js.Value` を 1 つだけ返すエクスポートされた関数の Promise が、その値で解決するようになりました。これまで wrapper は、呼び出しの結果ではなく呼び出しの Promise から値を読んでいたため、JavaScript は必ず `undefined` を受け取っていました。たとえば Worker の `func Fetch(request, env js.Value) js.Value` は `Response` を返しませんでした。
 - `time.Time` は、同じ時刻の `Date` として両方向に渡るようになりました。スライス、マップ、構造体、ポインタ、`any` の中でも同じです。export した関数はこれを `Date` で返し、`Date` で受け取ります。`//goesm:import` の関数も `Date` を受け取り、`Date` を返します。これまではフィールドがエクスポートされていないため空のオブジェクトになり、引数はゼロ値の時刻になっていました。`Date` はミリ秒までで、ロケーションを持ちません。そのため JavaScript から戻る `time.Time` は、`encoding/json` が `Date` の JSON をデコードするときと同じく、ミリ秒までの UTC の時刻になります。`null` はゼロ値の時刻になり、有効な `Date` 以外の値は panic します。`*time.Time` はハンドルではなく `Date` か `null` になります。埋め込んだ `time.Time` と `*time.Time` は、フィールドを外側のオブジェクトに出すのではなく、`Time` という名前のフィールドになります。JavaScript が `any` に渡す `Date` は、`encoding/json` がデコードするときと同じく、その JSON の文字列になります。TypeScript と `emit-ts -dts` の宣言ファイルでは `Date` と `Date | null` になります ([docs/js-exports.ja.md](docs/js-exports.ja.md#変換))。
 
 ### ツール
