@@ -4,7 +4,9 @@
 // (internal/natives/patch/google.golang.org/protobuf/internal/impl), so
 // this compresses the descriptor in the ways compress/gzip can (stored,
 // Huffman-only, fixed and dynamic codes, header fields, several members)
-// and breaks it in the ways it rejects.
+// and breaks it in the ways it rejects. It also encodes messages and an
+// extension without any descriptor, which the runtime derives from the Go
+// types.
 package main
 
 import (
@@ -17,8 +19,11 @@ import (
 	"strings"
 
 	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/reflect/protoregistry"
 	"google.golang.org/protobuf/runtime/protoimpl"
 	"google.golang.org/protobuf/types/descriptorpb"
+	extv1 "usecases/gen/ext/v1"
+	"usecases/libs/protofill"
 )
 
 // descriptor returns the FileDescriptorProto of a file with one message,
@@ -181,7 +186,57 @@ func load(name string, m any) {
 	fmt.Printf("%s: %s %s %v %v %v %d %s %s\n", name, d.FullName(), file.Path(), file.Syntax(), fields, values, file.Messages().Len(), last.FullName(), last.Fields().Get(0).JSONName())
 }
 
+// plain is a message without a Descriptor method, and level an enum without
+// one.
+type plain struct {
+	Level  level            `protobuf:"varint,1,opt,name=level,enum=legacy.Level"`
+	Counts map[string]int32 `protobuf:"bytes,2,rep,name=counts" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"zigzag32,2,opt,name=value"`
+	Next   *plain           `protobuf:"bytes,3,opt,name=next"`
+	Scores []float64        `protobuf:"fixed64,4,rep,packed,name=scores"`
+}
+
+func (m *plain) Reset()         { *m = plain{} }
+func (m *plain) String() string { return "plain" }
+func (*plain) ProtoMessage()    {}
+
+type level int32
+
+func (l level) String() string { return fmt.Sprintf("level %d", int32(l)) }
+
+// derived encodes and decodes a plain, and an extension declared as the
+// first protobuf API did.
+func derived() {
+	m := &plain{Level: 3, Counts: map[string]int32{"a": -1, "b": 2}, Next: &plain{Level: -1}, Scores: []float64{0.5, -2}}
+	b, err := proto.MarshalOptions{Deterministic: true}.Marshal(protoimpl.X.ProtoMessageV2Of(m))
+	fmt.Printf("%x %s\n", b, protofill.Err(err))
+	got := &plain{}
+	fmt.Println(protofill.Err(proto.Unmarshal(b, protoimpl.X.ProtoMessageV2Of(got))))
+	fmt.Println(got.Level, got.Counts, got.Next.Level, got.Scores)
+	d := protoimpl.X.MessageDescriptorOf(m)
+	fmt.Println(d.FullName(), d.Fields().Len(), d.Fields().ByName("level").Enum().FullName(), protoimpl.X.EnumDescriptorOf(m.Level).FullName())
+
+	numbers := &protoimpl.ExtensionInfo{
+		ExtendedType:  (*extv1.Base)(nil),
+		ExtensionType: ([]int64)(nil),
+		Field:         190,
+		Name:          "legacy.numbers",
+		Tag:           "zigzag64,190,rep,packed,name=numbers",
+	}
+	base := &extv1.Base{Id: proto.String("base")}
+	proto.SetExtension(base, numbers, []int64{1, -2, 1 << 40})
+	b, err = proto.Marshal(base)
+	fmt.Printf("%x %s\n", b, protofill.Err(err))
+	types := new(protoregistry.Types)
+	fmt.Println(protofill.Err(types.RegisterExtension(numbers)))
+	for _, r := range []*protoregistry.Types{types, protoregistry.GlobalTypes} {
+		base := &extv1.Base{}
+		fmt.Println(protofill.Err(proto.UnmarshalOptions{Resolver: r}.Unmarshal(b, base)))
+		fmt.Println(proto.HasExtension(base, numbers), proto.GetExtension(base, numbers), len(base.ProtoReflect().GetUnknown()))
+	}
+}
+
 func main() {
+	derived()
 	raw := descriptor()
 	fmt.Println("descriptor:", len(raw), crc32.ChecksumIEEE(raw))
 	def := compress(raw, gzip.DefaultCompression, gzip.Header{})

@@ -15,6 +15,15 @@ export function hostBuiltin(name: string): any {
   }
 }
 
+// hostHasBuiltins reports whether hostBuiltin can return a module.
+export function hostHasBuiltins(): boolean {
+  try {
+    return typeof g.process?.getBuiltinModule === "function";
+  } catch {
+    return false;
+  }
+}
+
 let nodeFS: any = undefined;
 
 // hostNodeFS returns node:fs, or null where the host has none.
