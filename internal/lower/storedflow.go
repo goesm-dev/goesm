@@ -548,7 +548,8 @@ func typeOnlyArgs(info *types.Info, n ast.Node) map[ast.Expr]bool {
 	return only
 }
 
-// typeVerbs returns the numbers of the arguments that format prints with %T.
+// typeVerbs returns the numbers of the arguments that fmt prints with %T for
+// format, which it reads as fmt does.
 func typeVerbs(format string) []int {
 	var args []int
 	n := 0
@@ -556,9 +557,23 @@ func typeVerbs(format string) []int {
 		if format[i] != '%' {
 			continue
 		}
-		for i++; i < len(format) && strings.IndexByte("+-# 0123456789.", format[i]) >= 0; i++ {
+		skip := func(chars string) int {
+			start := i
+			for i < len(format) && strings.IndexByte(chars, format[i]) >= 0 {
+				i++
+			}
+			return i - start
+		}
+		i++
+		skip("+-# 0")
+		size := skip("0123456789")
+		if i < len(format) && format[i] == '.' {
+			i++
+			size = max(size, skip("0123456789"))
 		}
 		switch {
+		case size > 6:
+			return nil // too large: fmt takes what follows for no verb
 		case i >= len(format) || format[i] == '%':
 			continue
 		case format[i] == '[' || format[i] == '*':

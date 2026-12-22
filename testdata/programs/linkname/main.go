@@ -22,6 +22,25 @@ func greet() string
 //go:linkname waiter programs/linkname/hooks.waiter
 func waiter(name string) func() string
 
+// show declares the types of its parameter anew, as code does that cannot
+// name them: only hooks converts the value in V to an any for fmt, from an
+// interface type that nothing here mentions.
+//
+//go:linkname show programs/linkname/hooks.show
+func show(p *parcel)
+
+type parcel struct{ V content }
+
+type content interface{ Content() }
+
+type letter struct{ From sender }
+
+func (letter) Content() {}
+
+type sender int
+
+func (sender) String() string { return "sender" }
+
 // pushed is called by package hooks under the name main.pushed.
 //
 //go:linkname pushed main.pushed
@@ -39,4 +58,5 @@ func main() {
 	work("b")
 	fmt.Println(greet())
 	fmt.Println(waiter("a")())
+	show(&parcel{letter{1}})
 }

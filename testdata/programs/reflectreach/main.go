@@ -63,6 +63,10 @@ type viaRange int
 
 func (viaRange) String() string { return "viaRange" }
 
+type viaYield int
+
+func (viaYield) String() string { return "viaYield" }
+
 type viaPanic int
 
 func (viaPanic) String() string { return "viaPanic" }
@@ -127,6 +131,12 @@ func interfaces() {
 	{
 		var a any
 		for _, a = range []held[viaRange]{{1}} {
+			fmt.Println(a)
+		}
+	}
+	{
+		var a any
+		for a = range seq(held[viaYield]{1}) {
 			fmt.Println(a)
 		}
 	}
@@ -214,6 +224,13 @@ func local[T any](v T) {
 	fmt.Println(pair{held[T]{v}, held[T]{v}})
 }
 
+func ranged[S ~[]E, E any](s S) {
+	var a any
+	for _, a = range s {
+		fmt.Println(a)
+	}
+}
+
 func as[T any](v any) {
 	if t, ok := v.(T); ok {
 		fmt.Println(t)
@@ -263,6 +280,10 @@ func (genCall) String() string { return "genCall" }
 type genLocal int
 
 func (genLocal) String() string { return "genLocal" }
+
+type genRanged int
+
+func (genRanged) String() string { return "genRanged" }
 
 type genIface int
 
@@ -332,6 +353,7 @@ func generics() {
 	after()
 	call(genCall(1))
 	local(genLocal(1))
+	ranged([]held[genRanged]{{1}})
 	{
 		type arg interface{ mark() }
 		show[arg](held[genIface]{1})
