@@ -28,6 +28,7 @@ type message struct {
 	Kids   []*message
 	Opt    *int32
 	Scores map[string]float64
+	List   *[]*message
 }
 
 // pointer is protobuf's pointer: a struct holding only an unsafe.Pointer.
@@ -39,14 +40,15 @@ func (p pointer) Apply(f offset) pointer {
 	return pointer{p: unsafe.Pointer(uintptr(p.p) + uintptr(f))}
 }
 
-func (p pointer) Int64() *int64           { return (*int64)(p.p) }
-func (p pointer) Int32() *int32           { return (*int32)(p.p) }
-func (p pointer) Uint16() *uint16         { return (*uint16)(p.p) }
-func (p pointer) String() *string         { return (*string)(p.p) }
-func (p pointer) StringSlice() *[]string  { return (*[]string)(p.p) }
-func (p pointer) Int32Ptr() **int32       { return (**int32)(p.p) }
-func (p pointer) PointerSlice() []pointer { return *(*[]pointer)(p.p) }
-func (p pointer) Elem() pointer           { return pointer{p: *(*unsafe.Pointer)(p.p)} }
+func (p pointer) Int64() *int64                  { return (*int64)(p.p) }
+func (p pointer) Int32() *int32                  { return (*int32)(p.p) }
+func (p pointer) Uint16() *uint16                { return (*uint16)(p.p) }
+func (p pointer) String() *string                { return (*string)(p.p) }
+func (p pointer) StringSlice() *[]string         { return (*[]string)(p.p) }
+func (p pointer) Int32Ptr() **int32              { return (**int32)(p.p) }
+func (p pointer) PointerSlice() []pointer        { return *(*[]pointer)(p.p) }
+func (p pointer) Elem() pointer                  { return pointer{p: *(*unsafe.Pointer)(p.p)} }
+func (p pointer) UnsafePointer() *unsafe.Pointer { return (*unsafe.Pointer)(p.p) }
 func (p pointer) AppendPointerSlice(v pointer) {
 	*(*[]pointer)(p.p) = append(*(*[]pointer)(p.p), v)
 }
@@ -123,4 +125,33 @@ func main() {
 
 	// A pointer to a field compared with one computed from an offset.
 	fmt.Println(unsafe.Pointer(&m.Name) == p.Apply(offsetOf(t, "Name")).p)
+
+	// A *[]*message field as an unsafe.Pointer, and what it points to as a
+	// []pointer, as protobuf's opaque API keeps lists of messages.
+	list := p.Apply(offsetOf(t, "List"))
+	*list.UnsafePointer() = unsafe.Pointer(new([]*message))
+	list.Elem().AppendPointerSlice(pointer{p: unsafe.Pointer(&message{ID: 4, Name: "four"})})
+	fmt.Println(len(*m.List), (*m.List)[0].Name, *list.Elem().PointerSlice()[0].Apply(offsetOf(t, "ID")).Int64())
+
+	// The pointers that read a field as another type are its address too.
+	for _, f := range []struct {
+		name         string
+		field        unsafe.Pointer
+		view, view2  unsafe.Pointer
+		toName, zero uintptr
+	}{
+		{"List", unsafe.Pointer(&m.List), unsafe.Pointer(list.UnsafePointer()), unsafe.Pointer(list.UnsafePointer()),
+			unsafe.Offsetof(m.List) - unsafe.Offsetof(m.Name), 0},
+		{"Kids", unsafe.Pointer(&m.Kids), unsafe.Pointer((*[]pointer)(kids.p)), unsafe.Pointer((*[]pointer)(kids.p)),
+			unsafe.Offsetof(m.Kids) - unsafe.Offsetof(m.Name), 0},
+	} {
+		fmt.Println(f.name, f.view == f.field, f.field == f.view, f.view == f.view2, f.view == unsafe.Pointer(&m.Name),
+			*(*string)(unsafe.Pointer(uintptr(f.view) - f.toName)), unsafe.Add(f.view, f.zero) == f.field)
+	}
+	fmt.Println(list.UnsafePointer() == list.UnsafePointer(), (*[]pointer)(kids.p) == (*[]pointer)(kids.p))
+	view := unsafe.Pointer(list.UnsafePointer())
+	fmt.Println((**[]*message)(view) == &m.List)
+	view = unsafe.Pointer((*[]pointer)(kids.p))
+	same := (*[]*message)(view)
+	fmt.Println(same == &m.Kids, (*same)[0] == m.Kids[0], (*same)[1].Name)
 }

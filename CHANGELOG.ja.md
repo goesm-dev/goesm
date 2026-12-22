@@ -86,6 +86,7 @@ v0.0.1-beta.9 以降に `main` に入った変更です。差分は [v0.0.1-beta
 ### 修正
 
 - protobuf の opaque API (Go での edition 2024 の標準) のメッセージのうち、メッセージの repeated field を持つものを、エンコード、デコード、マージ、比較できるようになりました。protobuf のランタイムは、この field の `*[]*T` が指すスライスを `[]pointer` として読みます。goesm はスライス自体を持つ field でしかこの読み方ができず、"unsafe pointer arithmetic on a pointer that does not point into a struct or array" という panic を起こしていました (`testdata/usecases/libs/protoopaque`。遅延してデコードする field も確かめています)。
+- `[]*T` の field を別の型として読むポインタ (protobuf の `(*[]pointer)(p)` など) は、`unsafe.Pointer` に戻したとき、その field のアドレスになります。以前は field のアドレスと比べると等しくならず、アドレスの計算は panic し、`*[]*T` に変換し直しても別の型のまま読んでいました (`testdata/programs/unsafeoffsets`)。
 - JavaScript が `any` 型の引数に渡すハンドルを、中の値の method を使って出力するようになりました。プログラム自身がハンドルの型の値を interface 型に変換していないと、fmt は `String` method を持つ型のフィールドを `&{0}` のように元の値のまま出力していました (`testdata/semantics/jspassback`)。
 - ビルドの実行中に編集されたファイルについて、モジュールキャッシュが誤った module を残さないようになりました。goesm はファイルを parse したあと、キャッシュのキーを作るためにもう一度ファイルを読んでいたので、古い内容の module が新しい内容のキーで保存されていました。エディターが続けて 2 回保存すると、開発サーバーは、再起動しても、次にファイルが変わるまで 1 回目の保存の内容を表示し続けました。キーは parse した内容から作るようになり、そのあとで lowering が読むファイル (埋め込むファイルと source map の元のファイル) がキーのときと同じ場合にだけ、module を保存します。
 - 別の関数型への変換を通して呼ぶ関数リテラル (`handler(func(n int) string { ... })(1)`) と、直接 range する関数リテラル (`for x := range func(yield func(int) bool) { ... }`) をビルドできるようになりました。goesm が生成するアロー関数を括弧で囲んでいなかったため、esbuild がその module を拒否していました。
