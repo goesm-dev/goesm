@@ -242,10 +242,7 @@ func marshalerEncoder(e *encodeState, v reflect.Value, opts encOpts) {
 	}
 	b, err := m.MarshalJSON()
 	if err == nil {
-		e.Grow(len(b))
-		out := e.AvailableBuffer()
-		out, err = appendCompact(out, b, opts.escapeHTML)
-		e.Buffer.Write(out)
+		err = e.writeCompact(b, opts)
 	}
 	if err != nil {
 		e.error(&MarshalerError{errType(v), err, "MarshalJSON"})
@@ -261,14 +258,23 @@ func addrMarshalerEncoder(e *encodeState, v reflect.Value, opts encOpts) {
 	m, _ := reflect.TypeAssert[Marshaler](va)
 	b, err := m.MarshalJSON()
 	if err == nil {
-		e.Grow(len(b))
-		out := e.AvailableBuffer()
-		out, err = appendCompact(out, b, opts.escapeHTML)
-		e.Buffer.Write(out)
+		err = e.writeCompact(b, opts)
 	}
 	if err != nil {
 		e.error(&MarshalerError{errType(v), err, "MarshalJSON"})
 	}
+}
+
+// writeCompact writes the output b of a MarshalJSON method. The offset of a
+// syntax error in it is the one in the output of the encoder.
+func (e *encodeState) writeCompact(b []byte, opts encOpts) error {
+	e.Grow(len(b))
+	out, err := appendCompact(e.AvailableBuffer(), b, opts.escapeHTML)
+	if serr, ok := err.(*SyntaxError); ok {
+		serr.Offset += int64(e.Len())
+	}
+	e.Buffer.Write(out)
+	return err
 }
 
 func textMarshalerEncoder(e *encodeState, v reflect.Value, opts encOpts) {
@@ -1285,10 +1291,9 @@ func marshalLegacy(v any) ([]byte, error) {
 
 // ---- indent.go's appendCompact ----
 
-// appendCompact appends the output src of a MarshalJSON method, which
-// json v2 validates (checkValid), compacted.
+// appendCompact appends src, which json v2 validates (checkFormat), compacted.
 func appendCompact(dst, src []byte, escape bool) ([]byte, error) {
-	if err := checkValid(src); err != nil {
+	if err := checkFormat(src); err != nil {
 		return dst, err
 	}
 	origLen := len(dst)

@@ -66,6 +66,9 @@ func TestBundleSize(t *testing.T) {
 		// 553 KB with encoding/json, json v2 and jsontext, which the
 		// runtime's decoder does without.
 		{"./jsondecode", 45_000},
+		// 228 KB when json.Compact and json.Indent formatted with json v2's
+		// encoder, in package jsontext.
+		{"./jsonindent", 60_000},
 		// 162 KB when log's standard logger and Fprintf(os.Stderr, ...)
 		// wrote through os.File, with internal/poll and syscall.
 		{"./logs", 130_000},
