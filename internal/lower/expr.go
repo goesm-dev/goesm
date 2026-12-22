@@ -1659,12 +1659,7 @@ func (fe *funcEmitter) call(e *ast.CallExpr) string {
 // converted to another function type or not. Its expression is an arrow
 // function, which needs parentheses to be called.
 func isFuncLit(info *types.Info, x ast.Expr) bool {
-	x = unparen(x)
-	if call, ok := x.(*ast.CallExpr); ok && len(call.Args) == 1 {
-		tv, ok := info.Types[unparen(call.Fun)]
-		return ok && tv.IsType() && isSignature(tv.Type) && isFuncLit(info, call.Args[0])
-	}
-	_, ok := x.(*ast.FuncLit)
+	_, ok := funcExpr(info, x).(*ast.FuncLit)
 	return ok
 }
 
