@@ -1637,7 +1637,7 @@ func (fe *funcEmitter) call(e *ast.CallExpr) string {
 	}
 	if callee == "" {
 		callee = fe.expr(fun)
-		if _, ok := fun.(*ast.FuncLit); ok {
+		if isFuncLit(fe.info, fun) {
 			callee = "(" + callee + ")"
 		} else if !isStaticFunc(fe.info, fun) {
 			// Calling a nil function value panics after the arguments
@@ -1653,6 +1653,14 @@ func (fe *funcEmitter) call(e *ast.CallExpr) string {
 		all += args
 	}
 	return fe.awaitIf(e, fmt.Sprintf("%s%s(%s)", fe.mark(e), callee, all))
+}
+
+// isFuncLit reports whether the function value x is a function literal,
+// converted to another function type or not. Its expression is an arrow
+// function, which needs parentheses to be called.
+func isFuncLit(info *types.Info, x ast.Expr) bool {
+	_, ok := funcExpr(info, x).(*ast.FuncLit)
+	return ok
 }
 
 // sliceIndex is s[i] for the JS expressions s (a slice) and i. When both are

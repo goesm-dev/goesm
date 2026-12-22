@@ -207,7 +207,7 @@ func (p *Program) whyStep(x *explainer, key any, seen map[any]bool) (BlockStep, 
 				}
 			}
 		case *ast.RangeStmt:
-			switch info.TypeOf(n.X).Underlying().(type) {
+			switch under(info.TypeOf(n.X)).(type) {
 			case *types.Chan:
 				consider(n.For, "ranges over a channel", nil)
 			case *types.Signature:
@@ -295,7 +295,11 @@ func (p *Program) whyBlocker(u *unit, call *ast.CallExpr) (string, any, bool) {
 		}
 	}
 	for _, c := range append(append([]ifaceCall{}, u.ifaceCalls...), u.paramIface...) {
-		if m := p.ifaceCallBlocker(c.recv, c.fn, map[types.Type]bool{}); m != nil {
+		m := p.ifaceCallBlocker(c.recv, c.fn, map[types.Type]bool{})
+		if c.known {
+			m, _ = p.typesCallBlocker(c.types, c.fn, nil, map[*types.Var]bool{})
+		}
+		if m != nil {
 			return "calls the method " + c.fn.Name() + " of " + types.TypeString(c.recv, qualifier) + ", which may be " + blockFuncName(m), m, true
 		}
 	}

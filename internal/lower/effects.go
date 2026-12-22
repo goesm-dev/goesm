@@ -330,10 +330,17 @@ var effFree = map[string]bool{
 	"internal/bytealg.IndexString":     true,
 	"internal/bytealg.IndexByte":       true,
 	"internal/bytealg.IndexByteString": true,
+	"internal/stringslite.hasPrefix":   true,
+	"internal/stringslite.hasSuffix":   true,
+	"internal/stringslite.indexString": true,
 	// goesm's natives for strings, strconv and unicode compute their
 	// results from their arguments alone: a package variable joining
 	// constants with strings.Join, or formatting a number, had an effect.
 	"strings.byteString":       true,
+	"strings.countString":      true,
+	"strings.lastIndexString":  true,
+	"strings.replaceString":    true,
+	"strings.replaceFirst":     true,
 	"strings.splitAll":         true,
 	"strings.joinAll":          true,
 	"strings.isASCII":          true,

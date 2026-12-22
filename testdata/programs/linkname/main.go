@@ -19,6 +19,9 @@ func after(name string)
 //go:linkname greet programs/linkname/hooks.Greet
 func greet() string
 
+//go:linkname waiter programs/linkname/hooks.waiter
+func waiter(name string) func() string
+
 // pushed is called by package hooks under the name main.pushed.
 //
 //go:linkname pushed main.pushed
@@ -35,4 +38,5 @@ func main() {
 	work("a")
 	work("b")
 	fmt.Println(greet())
+	fmt.Println(waiter("a")())
 }
