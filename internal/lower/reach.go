@@ -376,9 +376,10 @@ func (p *Program) reachFrom(leftOut map[string]bool) {
 		delete(pendingField, f)
 	}
 	// Reflection reads a field without a selector, and a function read
-	// that way can be called through reflect.Value.Call, or after a type
-	// assertion of its Interface() to its function type. Once reachable
-	// code can do either, the fields that may be called are live.
+	// that way can be called through reflect.Value.Call, itself or by a
+	// method of its type, or after a type assertion of its Interface() to
+	// its function type. Once reachable code can do either, the fields that
+	// may be called are live.
 	var asserted []types.Type // the function types asserted to
 	// An assertion to a type parameter asserts to the function types
 	// instantiations pass as type arguments.
@@ -394,7 +395,7 @@ func (p *Program) reachFrom(leftOut map[string]bool) {
 	}
 	paramAsserted := false
 	callable := func(f *types.Var) bool {
-		if p.liveReflects.calls {
+		if p.liveReflects.callsVals || p.liveReflects.calls && p.msets.MethodSet(f.Type()).Len() > 0 {
 			return true
 		}
 		for _, t := range asserted {
@@ -441,8 +442,8 @@ func (p *Program) reachFrom(leftOut map[string]bool) {
 	// compile time) or any exported method (Method, MethodByName with
 	// another name) of the types stored in interface values, as Go's linker
 	// assumes.
-	refer := func(b body, obj types.Object, name string, known bool) {
-		if b.pkg.PkgPath == "reflect" || !p.reflectRef(p.liveReflects, b.pkg, obj, name, known) {
+	refer := func(b body, obj types.Object, name string, known, method bool) {
+		if b.pkg.PkgPath == "reflect" || !p.reflectRef(p.liveReflects, b.pkg, obj, name, known, method) {
 			return
 		}
 		stored.recheck()
@@ -461,6 +462,7 @@ func (p *Program) reachFrom(leftOut map[string]bool) {
 	strs := &knownStrings{byTypes: p.byTypes}
 	constPattern := map[*ast.Ident]bool{} // a patternFuncs callee with a pattern known at compile time, without \p
 	knownPattern := map[*ast.Ident]string{}
+	methodCalls := map[*ast.Ident]bool{} // the Call of a callsMethod call
 	p.regexpPatterns = map[string]string{}
 	for len(queue) > 0 {
 		b := queue[len(queue)-1]
@@ -483,6 +485,10 @@ func (p *Program) reachFrom(leftOut map[string]bool) {
 		}
 		assigned := map[ast.Expr]bool{} // the fields assigned, which are not read
 		inspectLive(b.info, b.node, func(n ast.Node) bool {
+			if !p.liveReflects.callsVals && b.pkg.PkgPath != "reflect" && setsMethodFunc(b.info, n) {
+				p.liveReflects.callsVals = true
+				recheckFields()
+			}
 			switch n := n.(type) {
 			case *ast.AssignStmt:
 				for _, l := range n.Lhs {
@@ -545,6 +551,9 @@ func (p *Program) reachFrom(leftOut map[string]bool) {
 					constPattern[id] = !strings.Contains(s, `\p`) && !strings.Contains(s, `\P`)
 					knownPattern[id] = s
 				}
+				if id != nil && callsMethod(b.info, b.node, call) {
+					methodCalls[id] = true
+				}
 				return true
 			}
 			id, ok := n.(*ast.Ident)
@@ -555,7 +564,7 @@ func (p *Program) reachFrom(leftOut map[string]bool) {
 				stored.addInst(inst)
 			}
 			name, known := knownPattern[id]
-			refer(b, b.info.Uses[id], name, known)
+			refer(b, b.info.Uses[id], name, known, methodCalls[id])
 			if v, ok := b.info.Uses[id].(*types.Var); ok && isPkgVar(v) {
 				useVar(v)
 				return true
@@ -941,7 +950,7 @@ func holdsSig(sig *types.Signature, holds func(types.Type) bool) bool {
 // assign.
 // Panicking with it again needs no other methods than the first panic.
 func recovered(info *types.Info, body ast.Node, e ast.Expr) bool {
-	isRecover := func(e ast.Expr) bool {
+	return comesFrom(info, body, e, func(e ast.Expr) bool {
 		call, ok := ast.Unparen(e).(*ast.CallExpr)
 		if !ok {
 			return false
@@ -952,8 +961,13 @@ func recovered(info *types.Info, body ast.Node, e ast.Expr) bool {
 		}
 		bi, ok := info.Uses[id].(*types.Builtin)
 		return ok && bi.Name() == "recover"
-	}
-	if isRecover(e) {
+	})
+}
+
+// comesFrom reports whether e, in body, is an expression that from accepts,
+// or a local variable that only such expressions assign.
+func comesFrom(info *types.Info, body ast.Node, e ast.Expr, from func(ast.Expr) bool) bool {
+	if from(e) {
 		return true
 	}
 	id, ok := ast.Unparen(e).(*ast.Ident)
@@ -970,7 +984,8 @@ func recovered(info *types.Info, body ast.Node, e ast.Expr) bool {
 	}
 	// The variable must be declared in body by a var or := statement (not
 	// a parameter, a named result or a variable of an enclosing function,
-	// which a caller assigns), and assigned by recover at least once.
+	// which a caller assigns), and assigned by from's expressions at least
+	// once.
 	only, declared, assigned := true, false, false
 	assign := func(l, r ast.Expr) {
 		if !is(l) {
@@ -979,7 +994,7 @@ func recovered(info *types.Info, body ast.Node, e ast.Expr) bool {
 		if id := ast.Unparen(l).(*ast.Ident); info.Defs[id] == v {
 			declared = true
 		}
-		if r == nil || !isRecover(r) {
+		if r == nil || !from(r) {
 			only = false
 		} else {
 			assigned = true
@@ -1002,7 +1017,7 @@ func recovered(info *types.Info, body ast.Node, e ast.Expr) bool {
 					r = n.Values[i]
 				}
 				if len(n.Values) == 0 && is(name) {
-					declared = true // the zero value, nil
+					declared = true // the zero value
 					continue
 				}
 				assign(name, r)

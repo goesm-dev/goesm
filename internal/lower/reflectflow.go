@@ -2,7 +2,9 @@ package lower
 
 import (
 	"go/ast"
+	"go/token"
 	"go/types"
+	"slices"
 	"sort"
 
 	"golang.org/x/tools/go/packages"
@@ -25,7 +27,8 @@ type reflectUses struct {
 
 	moves     bool // assigns or converts values to other types, in any way
 	sets      bool // stores values in what a Value refers to
-	calls     bool // calls functions
+	calls     bool // calls functions or methods
+	callsVals bool // calls functions other than methods it looks up
 	makesFunc bool // makes functions (MakeFunc)
 	makesType bool // makes values of the parameter and result types of functions
 
@@ -90,8 +93,9 @@ var typeMakers = map[string]bool{"net/rpc": true, "testing/quick": true}
 
 // reflectRef adds to r what a reference to obj in package pkg lets the
 // program do, and reports whether that is more than before. name is the first
-// argument of the call of obj, if it is known at compile time.
-func (p *Program) reflectRef(r *reflectUses, pkg *packages.Package, obj types.Object, name string, known bool) bool {
+// argument of the call of obj, if it is known at compile time, and method
+// says that the reference is a callsMethod call.
+func (p *Program) reflectRef(r *reflectUses, pkg *packages.Package, obj types.Object, name string, known, method bool) bool {
 	more := false
 	set := func(b *bool, v bool) {
 		more = more || v && !*b
@@ -125,6 +129,7 @@ func (p *Program) reflectRef(r *reflectUses, pkg *packages.Package, obj types.Ob
 		set(&r.moves, true)
 	case "(reflect.Value).Call", "(reflect.Value).CallSlice":
 		set(&r.calls, true)
+		set(&r.callsVals, !method)
 		set(&r.moves, true)
 	case "reflect.MakeFunc":
 		set(&r.makesFunc, true)
@@ -179,6 +184,80 @@ func (p *Program) reflectFunc(fn *types.Func) string {
 	return ""
 }
 
+// callsMethod reports whether call, in body, is a call of the Call or
+// CallSlice of a reflect.Value that is always a method reflection looked up,
+// and passes it no function that only reflection reads: the arguments are
+// new values, or made of expressions of types other than interface types.
+func callsMethod(info *types.Info, body ast.Node, call *ast.CallExpr) bool {
+	sel, ok := ast.Unparen(call.Fun).(*ast.SelectorExpr)
+	if !ok || sel.Sel.Name != "Call" && sel.Sel.Name != "CallSlice" || len(call.Args) != 1 {
+		return false
+	}
+	callee := func(e ast.Expr) (string, *ast.CallExpr) {
+		if call, ok := ast.Unparen(e).(*ast.CallExpr); ok {
+			if fn, ok := typeutil.Callee(info, call).(*types.Func); ok {
+				return fn.FullName(), call
+			}
+		}
+		return "", nil
+	}
+	if !info.Types[call.Args[0]].IsNil() {
+		args, ok := ast.Unparen(call.Args[0]).(*ast.CompositeLit)
+		if !ok {
+			return false
+		}
+		for _, arg := range args.Elts {
+			switch name, call := callee(arg); name {
+			case "reflect.New", "reflect.Zero":
+			case "reflect.ValueOf":
+				if types.IsInterface(info.TypeOf(call.Args[0])) {
+					return false
+				}
+			default:
+				return false
+			}
+		}
+	}
+	return comesFrom(info, body, sel.X, func(e ast.Expr) bool {
+		name, _ := callee(e)
+		return name == "(reflect.Value).Method" || name == "(reflect.Value).MethodByName" || isMethodFunc(info, e)
+	})
+}
+
+// isMethodFunc reports whether e selects the Func of a reflect.Method.
+func isMethodFunc(info *types.Info, e ast.Expr) bool {
+	sel, ok := ast.Unparen(e).(*ast.SelectorExpr)
+	if !ok {
+		return false
+	}
+	v, ok := info.Uses[sel.Sel].(*types.Var)
+	return ok && v.IsField() && v.Name() == "Func" && v.Pkg() != nil && v.Pkg().Path() == "reflect"
+}
+
+// setsMethodFunc reports whether n makes a reflect.Method, or may set the
+// Func of one, which then need not be that of a method.
+func setsMethodFunc(info *types.Info, n ast.Node) bool {
+	switch n := n.(type) {
+	case *ast.CompositeLit:
+		if len(n.Elts) == 0 {
+			return false
+		}
+		t := info.TypeOf(n)
+		if ptr, ok := t.Underlying().(*types.Pointer); ok {
+			t = ptr.Elem()
+		}
+		named, ok := types.Unalias(t).(*types.Named)
+		return ok && named.Obj().Name() == "Method" && named.Obj().Pkg() != nil && named.Obj().Pkg().Path() == "reflect"
+	case *ast.AssignStmt:
+		return slices.ContainsFunc(n.Lhs, func(l ast.Expr) bool { return isMethodFunc(info, l) })
+	case *ast.RangeStmt:
+		return n.Tok == token.ASSIGN && (n.Key != nil && isMethodFunc(info, n.Key) || n.Value != nil && isMethodFunc(info, n.Value))
+	case *ast.UnaryExpr:
+		return n.Op == token.AND && isMethodFunc(info, n.X)
+	}
+	return false
+}
+
 // findReflectUses returns the uses of reflection of the whole program.
 func (p *Program) findReflectUses() *reflectUses {
 	uses := &reflectUses{}
@@ -194,7 +273,7 @@ func (p *Program) findReflectUses() *reflectUses {
 				byName = true
 				continue
 			}
-			p.reflectRef(uses, pkg, obj, "", false)
+			p.reflectRef(uses, pkg, obj, "", false, false)
 		}
 		if !byName {
 			continue
@@ -212,7 +291,7 @@ func (p *Program) findReflectUses() *reflectUses {
 				case *ast.Ident:
 					if n.Name == "MethodByName" {
 						name, ok := known[n]
-						p.reflectRef(uses, pkg, info.Uses[n], name, ok)
+						p.reflectRef(uses, pkg, info.Uses[n], name, ok, false)
 					}
 				}
 				return true
