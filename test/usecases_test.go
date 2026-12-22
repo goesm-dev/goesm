@@ -432,10 +432,11 @@ const worker :Workerd.Worker = (
 // package initializers kept TLS, X.509 and elliptic curves, and an io.Pipe
 // of that client code made fmt async; 1.87 MB when the code serving a fetch
 // could store a *http.Server in a context, whose type descriptor kept TLS
-// and X.509.
+// and X.509; 1.44 MB with the protobuf runtime for messages and kinds of
+// fields that the service does not have.
 func TestUseCaseWorker(t *testing.T) {
 	requireNode(t)
-	const max = 1_600_000
+	const max = 1_270_000
 	out := t.TempDir()
 	res, err := build.Build(build.Options{Dir: testdata("usecases"), Patterns: []string{"./worker"}, OutDir: out, Minify: true})
 	if err != nil {
@@ -498,12 +499,13 @@ console.log(out.join("\n"));
 // methods through reflection kept DefaultTransport's Proxy, which only
 // reflection could then call, with the tables of internationalized domain
 // names, 1.72 MB with the methods of math/big and encoding/asn1 (see
-// TestBundleSize's httpget), and 1.60 MB with package unicode's tables of
-// letters, marks, numbers, punctuation, symbols and cases, and 1.56 MB with
-// GODEBUG's bisect matcher and os.File.
+// TestBundleSize's httpget), 1.60 MB with package unicode's tables of
+// letters, marks, numbers, punctuation, symbols and cases, 1.56 MB with
+// GODEBUG's bisect matcher and os.File, and 1.51 MB with the protobuf
+// runtime for messages and kinds of fields that the service does not have.
 func TestUseCaseWebClient(t *testing.T) {
 	requireNode(t)
-	const max = 1_550_000
+	const max = 1_340_000
 	res, err := build.Build(build.Options{Dir: testdata("usecases"), Patterns: []string{"./webclient"}, OutDir: t.TempDir(), Minify: true})
 	if err != nil {
 		t.Fatal(err)
