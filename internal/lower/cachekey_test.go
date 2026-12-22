@@ -29,6 +29,7 @@ var covered = map[string]bool{
 	"CallBlocks": true, "CallAlwaysAsync": true, "RangeBlocks": true, "WaitLock": true, "WaitLockVal": true,
 	"DynMethod": true, "CalledMethod": true, "StoredType": true, "BoxOf": true,
 	"LazyVar": true, "InitCalled": true, "VarReached": true,
+	"split64": true, // an environment variable of the key (lowerEnv in internal/build/cache.go)
 	// What PureEmitter answers depends on the files of an imported
 	// package, which are part of its importers' module keys.
 	"PureEmitter": true,

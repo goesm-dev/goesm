@@ -109,7 +109,8 @@ func (fe *funcEmitter) isPair(e ast.Expr) bool {
 		case *ast.Ident:
 			return fe.splitVar(x) != nil
 		}
-		return fe.pe.pairs[e]
+		// Of a comparison or bits.Len64, only the operands are.
+		return fe.pe.pairs[e] && isSplitType(fe.info.TypeOf(e))
 	}
 }
 
@@ -733,7 +734,7 @@ func (g *pairGen) expr(e ast.Expr) (string, string) {
 		bh, bl := g.expr(x.Y)
 		return g.binary(x.Op, ah, al, bh, bl)
 	}
-	g.fe.errorf(e.Pos(), "internal: not an expression on halves")
+	g.fe.errorf(e.Pos(), "internal: %s is not an expression on halves", types.ExprString(e))
 	return "0", "0"
 }
 

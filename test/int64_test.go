@@ -497,7 +497,7 @@ func (g *int64Gen) expr(t string, depth int) string {
 			"pick("+g.cond(depth)+", "+x+", "+g.expr("uint64", depth)+")", "uint64(named("+x+") * 3)")
 	}
 	x := g.expr("uint64", depth)
-	return t + "(" + g.one("bits.Len64("+x+")", "bits.LeadingZeros64("+x+")", "bits.TrailingZeros64("+x+")", "bits.OnesCount64("+x+")",
+	return t + "(" + g.one("bits.Len64("+x+")", "uint(bits.LeadingZeros64("+x+"))", "bits.TrailingZeros64("+x+")", "int32(bits.OnesCount64("+x+"))",
 		"len(fmt.Sprint("+x+"))", "float64("+x+")/4", "math.Abs(float64("+g.expr("int64", depth)+"))/4") + ")"
 }
 

@@ -529,14 +529,14 @@ func SplitBits() []uint64 {
 		for i, y := range splitValues {
 			h = bits.RotateLeft64(h, 13)*5 + bits.RotateLeft64(y, i) + bits.RotateLeft64(x, -i)
 			h ^= bits.ReverseBytes64(h + y)
-			h += uint64(bits.Len64(h>>i)) + uint64(bits.LeadingZeros64(y))<<8 + uint64(bits.TrailingZeros64(h<<i))<<16 + uint64(bits.OnesCount64(h))<<24
+			h += uint64(uint(bits.Len64(h>>i))+7) + uint64(bits.LeadingZeros64(y))<<8 + uint64(bits.TrailingZeros64(h<<i))<<16 + uint64(bits.OnesCount64(h))<<24
 			var hi, lo uint64
 			hi, lo = bits.Mul64(h, y^x)
 			lo, c = bits.Add64(lo, h, c)
 			hi, c = bits.Add64(hi, 0, c)
 			h, c = bits.Sub64(lo, hi, c)
 			f := math.Float64frombits(h &^ (1 << 62))
-			h += math.Float64bits(f * 1.5)
+			h += math.Float64bits(f*1.5) + uint64(uint32(float32(math.Float64frombits(h>>12|1<<62))))
 			h = max(min(h, y, 1<<63), x>>1)
 		}
 		out = append(out, h, c)
