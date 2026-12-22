@@ -396,7 +396,7 @@ func (fe *funcEmitter) commaOk(e ast.Expr) (string, types.Type, bool, bool) {
 		t := fe.info.TypeOf(x.Type)
 		tuple := types.NewTuple(types.NewVar(0, nil, "", t), types.NewVar(0, nil, "", types.Typ[types.Bool]))
 		if z, ok := fe.plainZero(t); ok && !types.IsInterface(t) {
-			return fmt.Sprintf("%s$rt.assertOkV(%s, %s, %s)", fe.mark(x), fe.expr(x.X), fe.desc(t), z), tuple, true, true
+			return fmt.Sprintf("%s$rt.assertOkV(%s, %s, %s)", fe.mark(x), fe.expr(x.X), fe.typeID(t), z), tuple, true, true
 		}
 		return fmt.Sprintf("%s$rt.assertOk(%s, %s)", fe.mark(x), fe.expr(x.X), fe.desc(t)), tuple, true, true
 	case *ast.UnaryExpr:
@@ -1751,9 +1751,9 @@ func (fe *funcEmitter) typeSwitchStmt(s *ast.TypeSwitchStmt, label string) {
 			if b, ok := t.(*types.Basic); ok && b.Kind() == types.UntypedNil {
 				conds = append(conds, xv+" === null")
 			} else if concreteCase(t) {
-				conds = append(conds, fmt.Sprintf("%s === %s", xt, fe.desc(t)))
+				conds = append(conds, fmt.Sprintf("%s === %s", xt, fe.typeID(t)))
 			} else {
-				conds = append(conds, fmt.Sprintf("$rt.typeIs(%s, %s)", xv, fe.desc(t)))
+				conds = append(conds, fmt.Sprintf("$rt.typeIs(%s, %s)", xv, fe.typeID(t)))
 			}
 		}
 		kw := "else if"

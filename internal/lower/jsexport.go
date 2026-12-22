@@ -619,7 +619,7 @@ func (pe *pkgEmitter) exportWrapper(fn *types.Func, name, exported string, async
 		if sig.Variadic() && i == len(vars)-1 {
 			elem := t.(*types.Slice).Elem()
 			ps = append(ps, "..."+p+": "+pe.jsTS(elem, true, nil)+"[]")
-			args = append(args, "$jsabi.argToGo("+pe.typeDesc(t, tpScope{})+", "+p+", $jsm)")
+			args = append(args, "$jsabi.argToGo("+pe.crossingDesc(t)+", "+p+", $jsm)")
 			pe.usesJSABI = true
 			continue
 		}
@@ -862,7 +862,7 @@ func (pe *pkgEmitter) exportIn(t types.Type, x string) string {
 	if sliceElemKind(t) == types.String {
 		return "$jsabi.stringsToGo(" + x + ")"
 	}
-	return "$jsabi.argToGo(" + pe.typeDesc(t, tpScope{}) + ", " + x + ", $jsm)"
+	return "$jsabi.argToGo(" + pe.crossingDesc(t) + ", " + x + ", $jsm)"
 }
 
 // sliceElemKind returns the kind of the elements of t when t is a slice of
@@ -903,7 +903,7 @@ func (pe *pkgEmitter) exportOut(t types.Type, x string) string {
 	case types.Bool, types.Int, types.Int8, types.Int16, types.Int32, types.Int64, types.Uint, types.Uint16, types.Uint32, types.Uint64, types.Uintptr, types.Float32, types.Float64:
 		return "$jsabi.plainSliceToJS(" + x + ")"
 	}
-	return "$jsabi.resultToJS(" + pe.typeDesc(t, tpScope{}) + ", " + x + ", $jsm)"
+	return "$jsabi.resultToJS(" + pe.crossingDesc(t) + ", " + x + ", $jsm)"
 }
 
 // isHTTPHandler reports whether t is net/http's Handler, which JavaScript

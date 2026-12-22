@@ -137,13 +137,14 @@ func (p *Program) reach() {
 			left[name] = true
 		}
 	}
-	p.reachFrom(left)
+	flow := p.reachFrom(left)
 	if !p.regexpGo && len(p.regexpPatterns) > 0 {
 		for name := range regexpLeftOut {
 			left[name] = true
 		}
-		p.reachFrom(left)
+		flow = p.reachFrom(left)
 	}
+	p.withFields = flow.findFields(p)
 	p.leftOutFuncs = map[*types.Func]bool{}
 	for _, u := range p.units {
 		if fn, ok := u.key.(*types.Func); ok && (left[fn.FullName()] || p.fieldLeftOut[fn]) {
@@ -152,7 +153,7 @@ func (p *Program) reach() {
 	}
 }
 
-func (p *Program) reachFrom(leftOut map[string]bool) {
+func (p *Program) reachFrom(leftOut map[string]bool) *storedFlow {
 	p.findStoredMethods()
 	p.calledMethods = map[string][]ifaceMethod{}
 	p.liveReflects = &reflectUses{}
@@ -644,6 +645,7 @@ func (p *Program) reachFrom(leftOut map[string]bool) {
 			}
 		}
 	}
+	return flow
 }
 
 // findStoredMethods starts storedMethods with the methods of js.Error, the

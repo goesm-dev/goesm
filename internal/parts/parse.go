@@ -126,7 +126,7 @@ func (m *module) add(s *stmt) error {
 		}
 		s.effect = s.init != 0 && s.name != "$goesm" && !m.pure(s)
 		if s.init != 0 && m.text(s.init) == "$rt" {
-			s.defines = m.text(s.init+2) == "defined"
+			s.defines = (m.text(s.init+2) == "defined" || m.text(s.init+2) == "withFields")
 			s.generic = m.text(s.init+2) == "generic"
 		}
 	default:
@@ -419,7 +419,7 @@ func (m *module) scanUses(s *stmt) {
 // as they are.
 var (
 	typeMakers = []string{
-		"arrayOf", "chanOf", "defined", "funcOf", "interfaceOf", "mapOf", "named", "ptrTo", "sliceOf", "structOf", "withMethods",
+		"arrayOf", "chanOf", "defined", "funcOf", "interfaceOf", "mapOf", "named", "ptrTo", "sliceOf", "structOf", "withFields", "withMethods",
 		"complex", "fromJSString", "makeChan", "makeMap", "makeSlice", "noElems", "stringToBytes", "stringToRunes",
 	}
 	valueMakers = []string{"cell", "iface", "mapLit", "ptrIface", "sliceLit"}

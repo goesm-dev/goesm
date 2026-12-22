@@ -33,6 +33,7 @@ type reflectUses struct {
 	methods   bool // reaches a struct convertible to a reflect.Method, whose Func it can set
 	makesFunc bool // makes functions (MakeFunc)
 	makesType bool // makes values of the parameter and result types of functions
+	anyFields bool // may read the fields of any type it comes across (fieldtables.go)
 
 	// The program gets the pointers of values, as an unsafe.Pointer or a
 	// uintptr, or makes values of pointers (NewAt), in packages other than
@@ -129,7 +130,9 @@ func (p *Program) reflectRef(r *reflectUses, pkg *packages.Package, obj types.Ob
 		set(&r.used, true)
 		set(&r.usedOutside, other)
 	}
-	switch p.reflectFunc(fn) {
+	callee := p.reflectFunc(fn)
+	set(&r.anyFields, (callee == "reflect.DeepEqual" || readsFields[callee] && !p.std[pkg]) && !fieldReader(pkg.PkgPath))
+	switch callee {
 	case "(reflect.Type).Method", "(reflect.Type).Methods":
 		more = r.lookups.add("", false) || more
 	case "(reflect.Type).MethodByName":
@@ -179,7 +182,8 @@ func (p *Program) reflectFunc(fn *types.Func) string {
 	}
 	switch fn.Name() {
 	case "Method", "Methods", "MethodByName", "Set", "SetIterKey", "SetIterValue", "SetMapIndex", "Convert", "Send", "TrySend",
-		"Call", "CallSlice", "In", "Ins", "Out", "Outs", "UnsafePointer", "Pointer", "UnsafeAddr":
+		"Call", "CallSlice", "In", "Ins", "Out", "Outs", "UnsafePointer", "Pointer", "UnsafeAddr",
+		"Field", "Fields", "FieldByIndex", "FieldByIndexErr", "FieldByName", "FieldByNameFunc":
 	default:
 		return ""
 	}

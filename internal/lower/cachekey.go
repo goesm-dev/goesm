@@ -132,6 +132,15 @@ func (p *Program) Facts() (digests map[*packages.Package][32]byte, ok bool) {
 			}
 		}
 	}
+	// Which types have their fields (fieldtables.go); those of dependencies
+	// are covered by their digests.
+	for _, pkg := range p.Pkgs {
+		for _, obj := range pkg.TypesInfo.Defs {
+			if tn, ok := obj.(*types.TypeName); ok && !tn.IsAlias() && p.noFields(tn.Type()) {
+				add("noFields", tn, "true")
+			}
+		}
+	}
 	// Which functions reachable code only stores in function fields it
 	// never calls or reads, lowered as stubs (reach.go).
 	for _, pkg := range p.Pkgs {

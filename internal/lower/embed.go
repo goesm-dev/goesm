@@ -180,7 +180,7 @@ func (pe *pkgEmitter) embedInit(v *types.Var, dir string, pats []string) string 
 			}
 			entries = append(entries, "["+jsString(n)+", "+jsString(data)+"]")
 		}
-		return fmt.Sprintf("$rt.embedFS(%s, [%s])", pe.typeDesc(v.Type(), tpScope{}), strings.Join(entries, ", "))
+		return fmt.Sprintf("$rt.embedFS(%s, [%s])", pe.crossingDesc(v.Type()), strings.Join(entries, ", "))
 	}
 	if len(files) != 1 {
 		pe.errorf(v.Pos(), "go:embed: invalid pattern syntax or multiple files for a %s variable", v.Type())

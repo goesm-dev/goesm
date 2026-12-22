@@ -199,6 +199,9 @@ type Program struct {
 	// those of the names it passes to MethodByName if they are known at
 	// compile time.
 	liveReflects *reflectUses
+	// withFields are the struct types whose descriptors have their fields
+	// (fieldtables.go).
+	withFields map[*types.TypeName]bool
 	// reachedInits are the init functions that run: those with effects,
 	// and those that only assign package variables reachable code uses
 	// (reach.go).

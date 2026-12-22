@@ -109,9 +109,9 @@ func (fe *funcEmitter) expr(e ast.Expr) string {
 		// runtime's general typeIs and copy.
 		t := fe.info.TypeOf(e.Type)
 		if _, ok := fe.plainZero(t); ok && !types.IsInterface(t) {
-			return fmt.Sprintf("%s$rt.assertV(%s, %s, %s)", fe.mark(e), fe.expr(e.X), fe.desc(fe.info.TypeOf(e.X)), fe.desc(t))
+			return fmt.Sprintf("%s$rt.assertV(%s, %s, %s)", fe.mark(e), fe.expr(e.X), fe.typeID(fe.info.TypeOf(e.X)), fe.typeID(t))
 		}
-		return fmt.Sprintf("%s$rt.assert(%s, %s, %s)", fe.mark(e), fe.expr(e.X), fe.desc(fe.info.TypeOf(e.X)), fe.desc(t))
+		return fmt.Sprintf("%s$rt.assert(%s, %s, %s)", fe.mark(e), fe.expr(e.X), fe.typeID(fe.info.TypeOf(e.X)), fe.typeID(t))
 	case *ast.CallExpr:
 		return fe.call(e)
 	case *ast.StarExpr:
@@ -243,13 +243,13 @@ func (fe *funcEmitter) convert(s string, from, to types.Type) string {
 		}
 		if p, ok := under(from).(*types.Pointer); ok {
 			if _, ok := under(p.Elem()).(*types.Struct); ok {
-				return fmt.Sprintf("$rt.ptrIface(%s, %s)", fe.desc(from), s)
+				return fmt.Sprintf("$rt.ptrIface(%s, %s)", fe.typeID(from), s)
 			}
 		}
 		if b := fe.pe.boxOf(from); b != nil {
 			return fe.boxValue(s, from, b)
 		}
-		return fmt.Sprintf("new $rt.Iface(%s, %s)", fe.desc(from), s)
+		return fmt.Sprintf("new $rt.Iface(%s, %s)", fe.typeID(from), s)
 	}
 	return s
 }

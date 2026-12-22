@@ -390,6 +390,25 @@ export function defined(pkgPath: string, name: string, init: () => void, pkgName
   return named(pkgPath, name, [], pkgName);
 }
 
+// withFields is t, whose fields init gives, at the next flushTypes: what
+// needs the fields of a type that defined set up as opaque refers to it.
+export function withFields(t: Type, init: () => Type, ctor: any): Type {
+  pendingTypes.push(() => setUnderlying(t, init(), ctor));
+  return t;
+}
+
+// opaque is the underlying type of a struct type whose fields nothing reads
+// (internal/lower/fieldtables.go), and which has a size.
+export const opaque: Type = /* @__PURE__ */ (() => {
+  const t = new Type();
+  t.kind = Kind.Struct;
+  t.zeroSized = 1;
+  t.fields = new Proxy([] as Field[], {
+    get() { throw new Error("goesm: internal error: something reads the fields of a struct type, which were left out as unused"); },
+  });
+  return t;
+})();
+
 export function flushTypes(): void {
   for (let i = 0; i < pendingTypes.length; i++) pendingTypes[i]();
   pendingTypes.length = 0;
@@ -416,6 +435,7 @@ export function setUnderlying(t: Type, u: Type, ctor?: any): void {
   t.len = u.len;
   t.dir = u.dir;
   t.fields = u.fields;
+  t.zeroSized = u.zeroSized;
   t.imethods = u.imethods;
   t.params = u.params;
   t.results = u.results;

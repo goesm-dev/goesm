@@ -126,7 +126,7 @@ type pkgEmitter struct {
 	direct      map[*types.Package]string // aliases of the Go source's imports
 	importOrder []*types.Package
 
-	typeConsts  typeutil.Map      // types.Type -> hoisted descriptor const name
+	typeConsts  [3]typeutil.Map   // types.Type -> hoisted descriptor const name, by descMode
 	zeroConsts  map[string]string // zero value expression -> hoisted zero function
 	strConsts   map[string]string // string constant -> hoisted const (strLit)
 	anonStructs typeutil.Map      // *types.Struct -> class name

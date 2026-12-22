@@ -533,6 +533,9 @@ type entryABI struct {
 	givesAny bool
 	// ifaces are the interface types whose values cross.
 	ifaces []types.Type
+	// crossing are the types of what crosses to JavaScript and to Go, and
+	// of its parts.
+	crossing [2]typeutil.Map
 }
 
 // findABI sets p.abi.
@@ -540,7 +543,6 @@ func (p *Program) findABI() {
 	abi := &entryABI{calls: map[*types.Func]bool{}}
 	p.abi = abi
 	takesIface := false
-	var seen [2]typeutil.Map // of the types that cross to JavaScript and to Go
 	boxed := map[*types.Named]bool{}
 	// walk visits what a value of type t that crosses to Go (in) or to
 	// JavaScript is made of.
@@ -572,10 +574,10 @@ func (p *Program) findABI() {
 		if in {
 			dir = 1
 		}
-		if seen[dir].At(t) != nil || isJSValue(t) {
+		if abi.crossing[dir].At(t) != nil || isJSValue(t) {
 			return
 		}
-		seen[dir].Set(t, true)
+		abi.crossing[dir].Set(t, true)
 		switch u := t.Underlying().(type) {
 		case *types.Pointer:
 			if n, ok := types.Unalias(u.Elem()).(*types.Named); ok && isHandleType(t) {
@@ -614,9 +616,18 @@ func (p *Program) findABI() {
 		if !p.std[pkg] {
 			for _, f := range pkg.Syntax {
 				for _, d := range f.Decls {
-					if fd, ok := d.(*ast.FuncDecl); ok && funcJSImport(fd) != nil {
-						if fn, ok := pkg.TypesInfo.Defs[fd.Name].(*types.Func); ok {
+					switch d := d.(type) {
+					case *ast.FuncDecl:
+						if fn, ok := pkg.TypesInfo.Defs[d.Name].(*types.Func); ok && funcJSImport(d) != nil {
 							walkSig(fn.Signature(), false)
+						}
+					case *ast.GenDecl:
+						for _, s := range d.Specs {
+							if vs, ok := s.(*ast.ValueSpec); ok && d.Tok == token.VAR {
+								if im, _, err := jsImportDirective(varDoc(d, vs)); im != nil && err == nil {
+									walk(pkg.TypesInfo.TypeOf(vs.Names[0]), true)
+								}
+							}
 						}
 					}
 				}

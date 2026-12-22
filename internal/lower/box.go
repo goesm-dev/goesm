@@ -164,10 +164,10 @@ func (fe *funcEmitter) boxValue(s string, from types.Type, b *boxInfo) string {
 	base, _ := derefType(types.Unalias(from))
 	named := types.Unalias(base).(*types.Named)
 	if named.Obj().Pkg() != fe.pe.pkg.Types {
-		return fmt.Sprintf("$rt.boxOf(%s, %s)", fe.desc(from), s)
+		return fmt.Sprintf("$rt.boxOf(%s, %s)", fe.typeID(from), s)
 	}
 	if !b.flat {
-		return fmt.Sprintf("new %s(%s, %s)", b.name, fe.desc(from), s)
+		return fmt.Sprintf("new %s(%s, %s)", b.name, fe.typeID(from), s)
 	}
 	// A composite literal constructs the box itself.
 	cls := fe.pe.namedTypeName(named.Obj())

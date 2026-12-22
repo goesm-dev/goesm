@@ -154,6 +154,8 @@ type tpScope struct {
 	// ts are type parameters declared as TypeScript type parameters of
 	// the enclosing class (they have no dictionary variable).
 	ts map[*types.TypeParam]bool
+	// mode is what descriptors are for (fieldtables.go).
+	mode descMode
 }
 
 func (s tpScope) with(tp *types.TypeParam, name string) tpScope {
@@ -162,7 +164,7 @@ func (s tpScope) with(tp *types.TypeParam, name string) tpScope {
 		m[k] = v
 	}
 	m[tp] = name
-	return tpScope{names: m, inline: s.inline, ts: s.ts}
+	return tpScope{names: m, inline: s.inline, ts: s.ts, mode: s.mode}
 }
 
 var basicDesc = map[types.BasicKind]string{
@@ -193,7 +195,10 @@ func (pe *pkgEmitter) typeDesc(t types.Type, tp tpScope) string {
 		return "undefined"
 	}
 	if named, ok := t.(*types.Named); ok && named.TypeArgs().Len() == 0 && len(outerTypeParams(named.Obj())) == 0 {
-		return pe.namedDesc(named)
+		return pe.namedDesc(named, tp.mode)
+	}
+	if !pe.prog.differs(t, tp.mode) {
+		tp.mode = descID
 	}
 	if tp.inline || hasTypeParam(t) {
 		d := pe.buildDesc(t, tp)
@@ -202,12 +207,12 @@ func (pe *pkgEmitter) typeDesc(t types.Type, tp tpScope) string {
 		}
 		return d
 	}
-	if name, ok := pe.typeConsts.At(t).(string); ok {
+	if name, ok := pe.typeConsts[tp.mode].At(t).(string); ok {
 		return name
 	}
 	expr := pe.buildDesc(t, tp)
 	name := pe.fresh("t")
-	pe.typeConsts.Set(t, name)
+	pe.typeConsts[tp.mode].Set(t, name)
 	if !promotedMethods(t) {
 		pe.consts.ln("const %s = /* @__PURE__ */ (() => %s)();", name, expr)
 		return name
@@ -255,8 +260,12 @@ func isIdentByte(c byte) bool {
 	return c == '_' || c == '$' || '0' <= c && c <= '9' || 'a' <= c && c <= 'z' || 'A' <= c && c <= 'Z'
 }
 
-func (pe *pkgEmitter) namedDesc(named *types.Named) string {
+func (pe *pkgEmitter) namedDesc(named *types.Named, mode descMode) string {
 	obj := named.Obj()
+	suffix := "$type"
+	if mode != descID && pe.prog.noFields(named) {
+		suffix = "$full"
+	}
 	if obj.Pkg() == nil {
 		if obj.Name() == "error" {
 			return "$rt.errorType"
@@ -265,9 +274,9 @@ func (pe *pkgEmitter) namedDesc(named *types.Named) string {
 		return "undefined"
 	}
 	if obj.Pkg() == pe.pkg.Types {
-		return pe.namedTypeName(obj) + "$type"
+		return pe.namedTypeName(obj) + suffix
 	}
-	return pe.qualify(obj.Pkg(), jsName(obj.Name())+"$type")
+	return pe.qualify(obj.Pkg(), jsName(obj.Name())+suffix)
 }
 
 func (pe *pkgEmitter) buildDesc(t types.Type, tp tpScope) string {
@@ -278,10 +287,13 @@ func (pe *pkgEmitter) buildDesc(t types.Type, tp tpScope) string {
 			args = append(args, pe.typeDesc(p, tp))
 		}
 		for i := 0; i < t.TypeArgs().Len(); i++ {
-			args = append(args, pe.typeDesc(t.TypeArgs().At(i), tp))
+			args = append(args, pe.typeDesc(t.TypeArgs().At(i), tp.as(descFull)))
 		}
-		return pe.namedDesc(t.Origin()) + "(" + strings.Join(args, ", ") + ")"
+		return pe.namedDesc(t.Origin(), descID) + "(" + strings.Join(args, ", ") + ")"
 	case *types.Pointer:
+		if tp.mode == descBody {
+			tp.mode = descID
+		}
 		return "$rt.ptrTo(" + pe.typeDesc(t.Elem(), tp) + ")"
 	case *types.Slice:
 		return "$rt.sliceOf(" + pe.typeDesc(t.Elem(), tp) + ")"
@@ -299,6 +311,7 @@ func (pe *pkgEmitter) buildDesc(t types.Type, tp tpScope) string {
 		}
 		return fmt.Sprintf("$rt.chanOf(%s, %d)", pe.typeDesc(t.Elem(), tp), dir)
 	case *types.Signature:
+		tp.mode = descID
 		var ps, rs []string
 		for i := 0; i < t.Params().Len(); i++ {
 			ps = append(ps, pe.typeDesc(t.Params().At(i).Type(), tp))
@@ -308,6 +321,7 @@ func (pe *pkgEmitter) buildDesc(t types.Type, tp tpScope) string {
 		}
 		return fmt.Sprintf("$rt.funcOf([%s], [%s], %v)", strings.Join(ps, ", "), strings.Join(rs, ", "), t.Variadic())
 	case *types.Interface:
+		tp.mode = descID
 		var ms []string
 		for i := 0; i < t.NumMethods(); i++ {
 			m := t.Method(i)
@@ -315,6 +329,9 @@ func (pe *pkgEmitter) buildDesc(t types.Type, tp tpScope) string {
 		}
 		return "$rt.interfaceOf([" + strings.Join(ms, ", ") + "])"
 	case *types.Struct:
+		if tp.mode == descFull {
+			tp.mode = descBody
+		}
 		return pe.structDesc(t, pe.anonStructClass(t), tp)
 	}
 	pe.errorf(0, "unsupported type %s", t)

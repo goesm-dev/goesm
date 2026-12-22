@@ -123,6 +123,14 @@ func funcJSImport(fd *ast.FuncDecl) *jsImport {
 	return d
 }
 
+// varDoc returns the comment of the variables that spec declares in decl.
+func varDoc(decl *ast.GenDecl, spec *ast.ValueSpec) *ast.CommentGroup {
+	if spec.Doc == nil && len(decl.Specs) == 1 {
+		return decl.Doc
+	}
+	return spec.Doc
+}
+
 // varJSImports returns the //goesm:import directives of the package
 // variables declared in files.
 func (pe *pkgEmitter) varJSImports(files []*ast.File) map[*types.Var]*jsImport {
@@ -135,11 +143,7 @@ func (pe *pkgEmitter) varJSImports(files []*ast.File) map[*types.Var]*jsImport {
 			}
 			for _, s := range g.Specs {
 				vs := s.(*ast.ValueSpec)
-				doc := vs.Doc
-				if doc == nil && len(g.Specs) == 1 {
-					doc = g.Doc
-				}
-				d, pos, err := jsImportDirective(doc)
+				d, pos, err := jsImportDirective(varDoc(g, vs))
 				if err != nil {
 					pe.errorf(pos, "%v", err)
 					continue
@@ -425,7 +429,7 @@ func (pe *pkgEmitter) toJSExpr(t types.Type, x string) string {
 	if lit := pe.structToJS(t, x); lit != "" {
 		return lit
 	}
-	return "$jsabi.goToJS(" + pe.typeDesc(t, tpScope{}) + ", " + x + ")"
+	return "$jsabi.goToJS(" + pe.crossingDesc(t) + ", " + x + ")"
 }
 
 // structToJS converts the struct (or pointer to struct) x, an identifier,
@@ -496,7 +500,7 @@ func (pe *pkgEmitter) fromJSExpr(t types.Type, x string) string {
 		// jsToGo would bring the whole converter into the bundle for it.
 		return "new " + pe.structClass(t) + "($rt.noElems, $rt.toRef(" + x + "))"
 	}
-	return "$jsabi.jsToGo(" + pe.typeDesc(t, tpScope{}) + ", " + x + ")"
+	return "$jsabi.jsToGo(" + pe.crossingDesc(t) + ", " + x + ")"
 }
 
 // jsErrorDesc is the descriptor of the error type JavaScript exceptions
@@ -558,7 +562,7 @@ func (pe *pkgEmitter) emitJSImportFunc(fd *ast.FuncDecl, fn *types.Func, d *jsIm
 		ps = append(ps, p+": any")
 		if sig.Variadic() && i == params.Len()-1 {
 			elem := params.At(i).Type().(*types.Slice).Elem()
-			args = append(args, "...$jsabi.goArgsToJS("+pe.typeDesc(elem, tpScope{})+", "+p+")")
+			args = append(args, "...$jsabi.goArgsToJS("+pe.crossingDesc(elem)+", "+p+")")
 			continue
 		}
 		args = append(args, pe.toJSExpr(params.At(i).Type(), p))

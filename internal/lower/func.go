@@ -189,6 +189,12 @@ func (fe *funcEmitter) goVersionAtLeast(v string) bool {
 }
 
 func (fe *funcEmitter) desc(t types.Type) string { return fe.pe.typeDesc(t, fe.tp) }
+
+// typeID is desc for code that only tells the type from others and calls its
+// methods (fieldtables.go): it stores values in an interface value or gets
+// them from one.
+func (fe *funcEmitter) typeID(t types.Type) string { return fe.pe.typeDesc(t, fe.tp.as(descID)) }
+
 func (fe *funcEmitter) zero(t types.Type) string { return fe.pe.zeroOf(t, fe.tp) }
 func (fe *funcEmitter) zeroFn(t types.Type) string {
 	return fe.pe.zeroFn(t, fe.tp)

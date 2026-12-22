@@ -42,11 +42,14 @@ func (pe *pkgEmitter) emitNamedType(tn *types.TypeName) {
 		// The underlying type and the methods are set up by $rt.flushTypes
 		// (in phase2), through a pure expression, so that bundlers drop the
 		// type with all its methods if nothing refers to it.
-		var under string
+		var under, full string
 		if isStruct {
-			under = pe.structDesc(st, name, tpScope{})
+			under = pe.structDesc(st, name, tpScope{mode: descBody})
+			if pe.prog.noFields(named) {
+				under, full = "$rt.opaque", under
+			}
 		} else {
-			under = pe.typeDesc(named.Underlying(), tpScope{})
+			under = pe.typeDesc(named.Underlying(), tpScope{mode: descBody})
 		}
 		w := pe.phase1
 		pkgName := ""
@@ -60,6 +63,10 @@ func (pe *pkgEmitter) emitNamedType(tn *types.TypeName) {
 		pe.emitBoxes(w, name, named)
 		w.indent--
 		w.ln("}%s);", pkgName)
+		if full != "" {
+			w.ln("const %s$full: $rt.Type = /* @__PURE__ */ $rt.withFields(%s$type, () => %s, %s);", name, name, full, name)
+			pe.export(name+"$full", name+"$full")
+		}
 		pe.definesTypes = true
 		return
 	}
@@ -89,7 +96,7 @@ func (pe *pkgEmitter) emitNamedType(tn *types.TypeName) {
 	w.indent++
 	var under string
 	if isStruct {
-		under = pe.structDesc(st, name, tp)
+		under = pe.structDesc(st, name, tp.as(descBody))
 	} else {
 		under = pe.typeDesc(named.Underlying(), tp)
 	}
@@ -157,7 +164,7 @@ func (pe *pkgEmitter) methodEntries(T types.Type, named *types.Named, tp tpScope
 		if pe.prog.CalledMethod(fn) {
 			impl = pe.methodEntry(T, sel, tp)
 		}
-		entries = append(entries, fmt.Sprintf("%s: [%s, %s]", jsString(methodKey(fn)), impl, pe.typeDesc(sig, mtp)))
+		entries = append(entries, fmt.Sprintf("%s: [%s, %s]", jsString(methodKey(fn)), impl, pe.typeDesc(sig, mtp.as(descID))))
 	}
 	return entries
 }
@@ -270,7 +277,7 @@ func (pe *pkgEmitter) recvTypeArgs(recvBase types.Type, tp tpScope) string {
 		return b.String()
 	}
 	for i := 0; i < named.TypeArgs().Len(); i++ {
-		b.WriteString(pe.typeDesc(named.TypeArgs().At(i), tp))
+		b.WriteString(pe.typeDesc(named.TypeArgs().At(i), tp.as(descFull)))
 		b.WriteString(", ")
 	}
 	return b.String()
