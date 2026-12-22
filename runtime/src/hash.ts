@@ -116,7 +116,7 @@ export class HashState {
   a: HashAlg;
   marshals: boolean;
   h: Int32Array | null = null;
-  buf = empty;
+  buf: Uint8Array = empty;
   n = 0;
   lo = 0; // the number of bytes written, as two uint32s
   hi = 0;
@@ -302,7 +302,7 @@ export function hashConstantTimeSum(s: HashState, out: number[]): void {
   putHash(a, out, 0, h.map((x, i) => (x & one) | (h2[i] & ~one)));
 }
 
-let padded = empty;
+let padded: Uint8Array = empty;
 
 // hmacSum stores the hash of opad and the hash of s in out if s is in a mode
 // from which this takes the fewest blocks, and reports whether it is.
