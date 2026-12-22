@@ -89,6 +89,11 @@ func LowerOverlay(dir string, overlay map[string][]byte, patterns []string) (*Lo
 	if len(prog.Roots) == 0 {
 		return nil, fmt.Errorf("goesm: no packages to build")
 	}
+	return lowerLoaded(prog, overlay)
+}
+
+// lowerLoaded analyses and lowers the packages of prog.
+func lowerLoaded(prog *loader.Program, overlay map[string][]byte) (*Lowered, error) {
 	var entries []string
 	for _, r := range prog.Roots {
 		entries = append(entries, r.PkgPath)
@@ -100,7 +105,7 @@ func LowerOverlay(dir string, overlay map[string][]byte, patterns []string) (*Lo
 	var mods []*lower.Module
 	cached := 0
 	if c := openCache(); c != nil {
-		mods, cached = lowerCached(c, lp, prog.Std, overlay, opts)
+		mods, cached = lowerCached(c, lp, prog, overlay, opts)
 	} else {
 		mods = lp.LowerAll(opts)
 	}

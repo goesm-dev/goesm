@@ -7,6 +7,7 @@ package loader
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"fmt"
 	"go/ast"
 	"go/parser"
@@ -47,6 +48,9 @@ type Program struct {
 	// Deps is the set of packages from modules other than those of the
 	// roots: third-party dependencies.
 	Deps map[*packages.Package]bool
+	// Sums has the SHA-256 of the content each file was parsed from, which
+	// the file on disk may no longer have.
+	Sums map[string][sha256.Size]byte
 }
 
 // Diagnostic is a frontend error reported at its original .go position.
@@ -108,6 +112,7 @@ func load(dir, root, modcache string, overlay map[string][]byte, patterns ...str
 		overlay = all
 	}
 	goOverlay, mem := splitOverlay(overlay, modcache)
+	var sums fileSums
 	cfg := &packages.Config{
 		Mode: packages.NeedName | packages.NeedFiles | packages.NeedCompiledGoFiles |
 			packages.NeedImports | packages.NeedDeps | packages.NeedTypes |
@@ -117,7 +122,7 @@ func load(dir, root, modcache string, overlay map[string][]byte, patterns ...str
 		Env:        append(os.Environ(), TargetEnv...),
 		BuildFlags: []string{"-tags=" + strings.Join(BuildTags, ",")},
 		Fset:       fset,
-		ParseFile:  replacingParser(root, modcache, mem),
+		ParseFile:  replacingParser(root, modcache, mem, &sums),
 		Overlay:    goOverlay,
 	}
 	var roots []*packages.Package
@@ -131,7 +136,7 @@ func load(dir, root, modcache string, overlay map[string][]byte, patterns ...str
 		mem = &memOverlay{files: map[string][]byte{}, added: map[string][]string{}}
 	}
 	if mem != nil {
-		roots, err = loadMem(cfg, mem, root, modcache, patterns)
+		roots, err = loadMem(cfg, mem, &sums, root, modcache, patterns)
 	} else {
 		roots, err = packages.Load(cfg, patterns...)
 	}
@@ -182,7 +187,23 @@ func load(dir, root, modcache string, overlay map[string][]byte, patterns ...str
 			deps[p] = true
 		}
 	}
-	return &Program{Fset: fset, Roots: roots, All: all, Std: std, Deps: deps}, nil
+	return &Program{Fset: fset, Roots: roots, All: all, Std: std, Deps: deps, Sums: sums.sums}, nil
+}
+
+// fileSums collects Program.Sums while the files are parsed.
+type fileSums struct {
+	mu   sync.Mutex
+	sums map[string][sha256.Size]byte
+}
+
+func (f *fileSums) add(name string, data []byte) {
+	sum := sha256.Sum256(data)
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.sums == nil {
+		f.sums = map[string][sha256.Size]byte{}
+	}
+	f.sums[name] = sum
 }
 
 // patchImports returns overlay entries for the standard library files
@@ -268,8 +289,9 @@ func goEnv(dir string) (goroot, modcache string) {
 // still declares everything the patch replaces (see modulePatch).
 //
 // mem holds the part of an overlay the go command does not accept (see
-// splitOverlay), whose files the parser reads from memory.
-func replacingParser(goroot, modcache string, mem *memOverlay) func(*token.FileSet, string, []byte) (*ast.File, error) {
+// splitOverlay), whose files the parser reads from memory. sums gets what
+// each file was parsed from.
+func replacingParser(goroot, modcache string, mem *memOverlay, sums *fileSums) func(*token.FileSet, string, []byte) (*ast.File, error) {
 	src := filepath.Join(goroot, "src") + string(filepath.Separator)
 	var mu sync.Mutex
 	replaced := map[string]bool{} // package dirs whose replacement was handed out
@@ -285,6 +307,7 @@ func replacingParser(goroot, modcache string, mem *memOverlay) func(*token.FileS
 			if d, ok := mem.file(filename); ok {
 				data = d
 			}
+			sums.add(filename, data)
 			f, err := parser.ParseFile(fset, filename, data, mode)
 			if err != nil {
 				return nil, err
