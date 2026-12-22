@@ -149,8 +149,24 @@ var version string
 //goesm:import "./lib.ts" *
 var lib js.Value
 
+// Nothing uses these. Converting settings and answer runs code of them,
+// which counts the conversions.
+//
+//goesm:import "./lib.ts" settings
+var settings struct{ Name string }
+
+//goesm:import "./lib.ts" answer
+var answer int
+
+//goesm:import "./unused.ts" panel
+var panel js.Value
+
+//goesm:import "./lib.ts" conversions
+func conversions() int
+
 func main() {
 	fmt.Println(greet("世界"))
+	fmt.Println("conversions", conversions())
 	fmt.Println(sum([]float64{1, 2, 3.5}))
 	fmt.Println(describe(&Item{Name: "ペン", Price: 120, Tags: []string{"文具", "青"}}))
 	for _, it := range makeItems(3) {

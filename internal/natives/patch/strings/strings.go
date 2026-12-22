@@ -13,6 +13,10 @@
 // TrimSpace removes ASCII white space with the engine's trim, and other
 // Unicode white space with trimUnicodeSpace, instead of TrimFunc's loops
 // over runes. Split with an empty separator cuts runes with explodeAll.
+// LastIndex, Count, IndexRune and Replace search with the engine's indexOf
+// and lastIndexOf, as Index does (see the patch of internal/stringslite),
+// instead of hashing or a loop over the bytes, and Replace without a limit
+// is the engine's replaceAll.
 package strings
 
 import (
@@ -60,6 +64,75 @@ func TrimSpace(s string) string {
 	return s
 }
 
+// Count counts the number of non-overlapping instances of substr in s.
+// If substr is an empty string, Count returns 1 + the number of Unicode code points in s.
+func Count(s, substr string) int {
+	if substr == "" {
+		return utf8.RuneCountInString(s) + 1
+	}
+	return countString(s, substr)
+}
+
+// LastIndex returns the index of the last instance of substr in s, or -1 if substr is not present in s.
+func LastIndex(s, substr string) int {
+	return lastIndexString(s, substr)
+}
+
+// IndexRune returns the index of the first instance of the Unicode code point
+// r, or -1 if rune is not present in s.
+// If r is [utf8.RuneError], it returns the first instance of any
+// invalid UTF-8 byte sequence.
+func IndexRune(s string, r rune) int {
+	switch {
+	case r == utf8.RuneError:
+		for i, r := range s {
+			if r == utf8.RuneError {
+				return i
+			}
+		}
+		return -1
+	case !utf8.ValidRune(r):
+		return -1
+	}
+	return Index(s, string(r))
+}
+
+// Replace returns a copy of the string s with the first n
+// non-overlapping instances of old replaced by new.
+// If old is empty, it matches at the beginning of the string
+// and after each UTF-8 sequence, yielding up to k+1 replacements
+// for a k-rune string.
+// If n < 0, there is no limit on the number of replacements.
+func Replace(s, old, new string, n int) string {
+	switch {
+	case old == new || n == 0:
+		return s
+	case old != "" && n < 0:
+		return replaceString(s, old, new)
+	case old != "":
+		return replaceFirst(s, old, new, n)
+	}
+	if m := utf8.RuneCountInString(s) + 1; n < 0 || m < n {
+		n = m
+	}
+	var b Builder
+	b.WriteString(new)
+	start := 0
+	for range n - 1 {
+		_, wid := utf8.DecodeRuneInString(s[start:])
+		j := start + wid
+		b.WriteString(s[start:j])
+		b.WriteString(new)
+		start = j
+	}
+	b.WriteString(s[start:])
+	return b.String()
+}
+
+func countString(s, substr string) int
+func lastIndexString(s, substr string) int
+func replaceString(s, old, new string) string
+func replaceFirst(s, old, new string, n int) string
 func splitAll(s, sep string) []string
 func joinAll(elems []string, sep string) string
 func isASCII(s string) bool

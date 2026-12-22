@@ -6,8 +6,10 @@ import (
 	"go/constant"
 	"go/token"
 	"go/types"
+	"maps"
 	"os"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -68,6 +70,7 @@ const (
 	effGlobal                  // what a package-level variable reaches
 	effUnknown                 // anything else
 	effLocal                   // a local variable itself (a store target only)
+	effFuncs                   // no memory: an argument that may be a function (callValue)
 )
 
 type effTarget struct {
@@ -78,6 +81,7 @@ type effTarget struct {
 var (
 	effFreshT   = effTarget{effFresh, nil}
 	effUnknownT = effTarget{effUnknown, nil}
+	effFuncsT   = effTarget{effFuncs, nil}
 )
 
 // join is the class of a value that may come from a or from b.
@@ -95,13 +99,26 @@ type effSummary struct {
 	impure  bool
 	writes  map[*types.Var]bool // parameters whose memory is written
 	globals map[*types.Var]bool // package-level variables whose memory is written
-	result  effTarget           // what the results reach
-	why     string              // what makes it impure, for GOESM_EFFDEBUG
+	// Parameters whose function values it calls, with the classes of the
+	// memory it passes to them.
+	calls  map[*types.Var]map[effTarget]bool
+	result effTarget // what the results reach
+	why    string    // what makes it impure, for GOESM_EFFDEBUG
 }
 
 func (s *effSummary) equal(o *effSummary) bool {
-	if s.impure != o.impure || s.result != o.result || len(s.writes) != len(o.writes) || len(s.globals) != len(o.globals) {
+	if s.impure != o.impure || s.result != o.result || len(s.writes) != len(o.writes) || len(s.globals) != len(o.globals) || len(s.calls) != len(o.calls) {
 		return false
+	}
+	for v, passed := range s.calls {
+		if q, ok := o.calls[v]; !ok || len(passed) != len(q) {
+			return false
+		}
+		for t := range passed {
+			if !o.calls[v][t] {
+				return false
+			}
+		}
 	}
 	for v := range s.writes {
 		if !o.writes[v] {
@@ -134,6 +151,22 @@ func (s *effSummary) record(t effTarget, why func() string) {
 	}
 }
 
+// callsParam adds a call of the function value of parameter v, passing it
+// values of the classes passed.
+func (s *effSummary) callsParam(v *types.Var, passed []effTarget) {
+	if s.calls == nil {
+		s.calls = map[*types.Var]map[effTarget]bool{}
+	}
+	if s.calls[v] == nil {
+		s.calls[v] = map[effTarget]bool{}
+	}
+	for _, t := range passed {
+		if t.class != effFresh {
+			s.calls[v][t] = true
+		}
+	}
+}
+
 func (s *effSummary) taint(why func() string) {
 	if !s.impure {
 		s.impure = true
@@ -163,12 +196,34 @@ type effNode struct {
 	sum        effSummary
 }
 
-// model returns a node for one of sync/atomic's functions, which have no
-// Go body: a Load returns what its argument reaches, a Store, Swap or
-// CompareAndSwap writes it (and stores the new value in it), an Add or And
-// or Or writes it.
+// effWrites are natives whose only effect is writing the memory of one
+// parameter, by its index.
+var effWrites = map[string]int{
+	"slices.sortBuiltin":          0,
+	"internal/strconv.ftoaDigits": 0,
+}
+
+// model returns a node for one of the natives of effWrites, or of
+// sync/atomic's functions, which have no Go body: a Load returns what its
+// argument reaches, a Store, Swap or CompareAndSwap writes it (and stores
+// the new value in it), an Add or And or Or writes it.
 func (a *effAnalysis) model(fn *types.Func) *effNode {
-	if fn.Pkg() == nil || fn.Pkg().Path() != "sync/atomic" || fn.Signature().Recv() != nil || a.decls[fn] != nil {
+	if fn.Pkg() == nil || fn.Signature().Recv() != nil || a.decls[fn] != nil {
+		return nil
+	}
+	if i, ok := effWrites[fn.FullName()]; ok {
+		if a.models[fn] == nil {
+			params := []*types.Var{}
+			for v := range fn.Signature().Params().Variables() {
+				params = append(params, v)
+			}
+			n := &effNode{params: params, name: fn.FullName(), scanned: true, done: true, index: -1}
+			n.sum.writes = map[*types.Var]bool{params[i]: true}
+			a.models[fn] = n
+		}
+		return a.models[fn]
+	}
+	if fn.Pkg().Path() != "sync/atomic" {
 		return nil
 	}
 	if n := a.models[fn]; n != nil {
@@ -205,9 +260,11 @@ func (a *effAnalysis) model(fn *types.Func) *effNode {
 // effTop is a declared function or package-level initializer with the
 // function literals in it, which share its local variables.
 type effTop struct {
-	node   ast.Node
-	params map[*types.Var]bool
-	nodes  []*effNode
+	node      ast.Node
+	params    map[*types.Var]bool
+	assigned  map[*types.Var]bool // variables assigned to
+	addressed map[*types.Var]bool // variables whose address is taken
+	nodes     []*effNode
 }
 
 type effAnalysis struct {
@@ -217,9 +274,18 @@ type effAnalysis struct {
 	nodes  map[ast.Node]*effNode
 	tops   map[ast.Node]*effTop
 	shared map[*types.Var]bool // package-level variables assigned what may reach other memory
-	models map[*types.Func]*effNode
-	index  int
-	stack  []*effNode
+	// The initializer of each package-level variable that has one of its
+	// own, and the variables that something else may assign.
+	inits    map[*types.Var]effInit
+	assigned map[*types.Var]bool
+	models   map[*types.Func]*effNode
+	index    int
+	stack    []*effNode
+}
+
+type effInit struct {
+	expr ast.Expr
+	info *types.Info
 }
 
 // effFree are functions without a Go body, or whose natives replace it,
@@ -266,10 +332,17 @@ var effFree = map[string]bool{
 	"internal/bytealg.IndexString":     true,
 	"internal/bytealg.IndexByte":       true,
 	"internal/bytealg.IndexByteString": true,
+	"internal/stringslite.hasPrefix":   true,
+	"internal/stringslite.hasSuffix":   true,
+	"internal/stringslite.indexString": true,
 	// goesm's natives for strings, strconv and unicode compute their
 	// results from their arguments alone: a package variable joining
 	// constants with strings.Join, or formatting a number, had an effect.
 	"strings.byteString":       true,
+	"strings.countString":      true,
+	"strings.lastIndexString":  true,
+	"strings.replaceString":    true,
+	"strings.replaceFirst":     true,
 	"strings.splitAll":         true,
 	"strings.joinAll":          true,
 	"strings.isASCII":          true,
@@ -287,6 +360,39 @@ var effFree = map[string]bool{
 	"unicode/utf8.isASCII":     true,
 	"unicode.upperRune":        true,
 	"unicode.lowerRune":        true,
+	// strconv's and fmt's that format a number or search a string.
+	"internal/strconv.itoa":          true,
+	"internal/strconv.formatDecimal": true,
+	"internal/strconv.pow10":         true,
+	"fmt.indexPercent":               true,
+	"fmt.fmtInt":                     true,
+	"fmt.fmtUint":                    true,
+	"fmt.fmtFixed":                   true,
+	"fmt.fmtShortest":                true,
+	// Unlocking a mutex wakes the goroutines waiting for it, of which there
+	// are none in code without other effects: the write of the mutex itself
+	// is what counts, and is recorded for its receiver.
+	"(*sync.waitList).wake": true,
+	// Time zones: FixedZone makes the unnamed whole-hour ones only once,
+	// a lookup in Local reads the host's zone once and keeps the span of its
+	// last answer, and LoadLocation reads files, sets tzsetHook, which only
+	// the Locations it returns use. A package variable holding a time or a
+	// Location kept package time in every program that imports its package.
+	"time.FixedZone":              true,
+	"(*time.Location).get":        true,
+	"(*time.Location).lookup":     true,
+	"time.LoadLocation":           true,
+	"time.LoadLocationFromTZData": true,
+	// Parsers whose errors quote those of others by calling Error through
+	// the interface.
+	"net/url.Parse":               true,
+	"net/url.ParseRequestURI":     true,
+	"net/netip.ParseAddr":         true,
+	"net/netip.ParseAddrPort":     true,
+	"net/netip.ParsePrefix":       true,
+	"net/netip.MustParseAddr":     true,
+	"net/netip.MustParseAddrPort": true,
+	"net/netip.MustParsePrefix":   true,
 	// syscall/js's natives that read JavaScript values or make new ones:
 	// Global, Value.Get, Type, Truthy, String and the like, as the
 	// initializers of the wasm port's net/http feature checks call them
@@ -360,6 +466,128 @@ func constPattern(info *types.Info, fn *types.Func, call *ast.CallExpr) bool {
 	return err == nil
 }
 
+// plainFormat reports whether call formats with package fmt values that
+// have no methods of their own: of basic types, or errors that are
+// variables declared with errors.New or such a call of fmt.Errorf. Printing
+// other values may call their methods, and the analysis cannot follow fmt's
+// pool of printers.
+func (a *effAnalysis) plainFormat(info *types.Info, fn *types.Func, call *ast.CallExpr) bool {
+	args := call.Args
+	switch fn.FullName() {
+	case "fmt.Sprint", "fmt.Sprintln":
+	case "fmt.Sprintf", "fmt.Errorf":
+		if len(args) == 0 {
+			return false
+		}
+		args = args[1:]
+	default:
+		return false
+	}
+	if call.Ellipsis.IsValid() {
+		return false
+	}
+	for _, e := range args {
+		t := info.TypeOf(e)
+		if t == nil || !isPlain(t) && !a.plainError(info, e) {
+			return false
+		}
+	}
+	return true
+}
+
+// isPlain reports whether t is a basic type without methods.
+func isPlain(t types.Type) bool {
+	if _, ok := types.Unalias(t).(*types.TypeParam); ok {
+		return false
+	}
+	_, basic := under(t).(*types.Basic)
+	return basic && types.NewMethodSet(types.NewPointer(t)).Len() == 0
+}
+
+// plainError reports whether e is a package-level variable declared with
+// errors.New or fmt.Errorf (plainFormat), and never assigned again.
+func (a *effAnalysis) plainError(info *types.Info, e ast.Expr) bool {
+	var id *ast.Ident
+	switch e := ast.Unparen(e).(type) {
+	case *ast.Ident:
+		id = e
+	case *ast.SelectorExpr:
+		id = e.Sel
+	default:
+		return false
+	}
+	v, ok := info.Uses[id].(*types.Var)
+	if !ok || !isPkgVar(v) || a.assigned[v] {
+		return false
+	}
+	in := a.inits[v]
+	call, ok := ast.Unparen(in.expr).(*ast.CallExpr)
+	if !ok {
+		return false
+	}
+	fn := calledFunc(in.info, call)
+	return fn != nil && (fn.FullName() == "errors.New" || a.plainFormat(in.info, fn, call))
+}
+
+// effFreeArgs reports whether call, of fn, has no effect, and returns the
+// expressions whose memory its results may reach: log.New stores its writer
+// in a Logger of its own, slices.Concat, slices.Clone and maps.Clone copy
+// what they are given, and slices.Collect, slices.Sorted and maps.Collect
+// run an iterator, here one that slices or maps makes of a value. The
+// analysis cannot tell by itself: it does not distinguish the memory of a
+// value (the Logger, the new slice) from what is stored in it, nor does it
+// follow function values that calls return.
+func effFreeArgs(info *types.Info, fn *types.Func, call *ast.CallExpr) ([]ast.Expr, bool) {
+	// Elements without pointers are copied and reach nothing.
+	elems := func(args []ast.Expr) []ast.Expr {
+		var from []ast.Expr
+		for _, e := range args {
+			t := info.TypeOf(e)
+			if m, ok := under(t).(*types.Map); ok {
+				if !hasPointers(m.Key()) && !hasPointers(m.Elem()) {
+					continue
+				}
+			} else if !hasPointers(elemType(t)) {
+				continue
+			}
+			from = append(from, e)
+		}
+		return from
+	}
+	switch fn.FullName() {
+	case "log.New":
+		return call.Args, true
+	case "slices.Concat", "slices.Clone", "maps.Clone":
+		return elems(call.Args), true
+	case "slices.Collect", "slices.Sorted", "maps.Collect":
+		if len(call.Args) != 1 {
+			return nil, false
+		}
+		it, ok := ast.Unparen(call.Args[0]).(*ast.CallExpr)
+		if !ok {
+			return nil, false
+		}
+		f := calledFunc(info, it)
+		if f == nil {
+			return nil, false
+		}
+		switch f.FullName() {
+		case "maps.All", "maps.Keys", "maps.Values", "slices.All", "slices.Values", "slices.Backward":
+			return elems(it.Args), true
+		}
+	}
+	return nil, false
+}
+
+// effShared are the functions of effFree that may return a pointer to memory
+// others hold too: time.UTC and time.Local, and the unnamed zones that
+// FixedZone makes once.
+var effShared = map[string]bool{
+	"time.FixedZone":       true,
+	"(*time.Location).get": true,
+	"time.LoadLocation":    true,
+}
+
 // effFreeIface are the interfaces whose methods (but those listed) have no
 // effect: reflect.Type's only read the type.
 var effFreeIface = map[string]map[string]bool{
@@ -368,7 +596,7 @@ var effFreeIface = map[string]map[string]bool{
 
 // findEffects computes lazyVars and lazyInits.
 func (p *Program) findEffects() {
-	a := &effAnalysis{p: p, decls: map[*types.Func]*ast.FuncDecl{}, infos: map[*types.Func]*types.Info{}, nodes: map[ast.Node]*effNode{}, tops: map[ast.Node]*effTop{}, shared: map[*types.Var]bool{}, models: map[*types.Func]*effNode{}}
+	a := &effAnalysis{p: p, decls: map[*types.Func]*ast.FuncDecl{}, infos: map[*types.Func]*types.Info{}, nodes: map[ast.Node]*effNode{}, tops: map[ast.Node]*effTop{}, shared: map[*types.Var]bool{}, inits: map[*types.Var]effInit{}, assigned: map[*types.Var]bool{}, models: map[*types.Func]*effNode{}}
 	p.lazyVars = map[*types.Var]bool{}
 	p.lazyInits = map[*types.Func][]*types.Var{}
 	p.eff = a
@@ -384,6 +612,11 @@ func (p *Program) findEffects() {
 				}
 			}
 			a.findShared(pkg.TypesInfo, f)
+		}
+		for _, in := range pkg.TypesInfo.InitOrder {
+			if len(in.Lhs) == 1 {
+				a.inits[in.Lhs[0]] = effInit{in.Rhs, pkg.TypesInfo}
+			}
 		}
 	}
 	// net/http's hostServing hands the runtime the function that serves
@@ -533,7 +766,8 @@ func (p *Program) InitCalled(fn *types.Func) bool {
 }
 
 // findShared marks the package-level variables that some code assigns a
-// value that may reach memory other than a new allocation.
+// value that may reach memory other than a new allocation, and those that
+// code other than their declaration may assign (assigned).
 func (a *effAnalysis) findShared(info *types.Info, f *ast.File) {
 	pkgVar := func(e ast.Expr) *types.Var {
 		var id *ast.Ident
@@ -557,10 +791,16 @@ func (a *effAnalysis) findShared(info *types.Info, f *ast.File) {
 		}
 		return nil
 	}
-	assign := func(lhs []ast.Expr, rhs []ast.Expr) {
+	assign := func(lhs []ast.Expr, rhs []ast.Expr, decl bool) {
 		for i, l := range lhs {
 			v := pkgVar(l)
-			if v == nil || !hasPointers(v.Type()) {
+			if v == nil {
+				continue
+			}
+			if !decl {
+				a.assigned[v] = true
+			}
+			if !hasPointers(v.Type()) {
 				continue
 			}
 			if len(rhs) != len(lhs) || !allocExpr(info, rhs[i], v) {
@@ -571,20 +811,31 @@ func (a *effAnalysis) findShared(info *types.Info, f *ast.File) {
 	ast.Inspect(f, func(n ast.Node) bool {
 		switch n := n.(type) {
 		case *ast.AssignStmt:
-			assign(n.Lhs, n.Rhs)
+			assign(n.Lhs, n.Rhs, false)
 		case *ast.ValueSpec:
 			lhs := make([]ast.Expr, len(n.Names))
 			for i, id := range n.Names {
 				lhs[i] = id
 			}
 			if len(n.Values) > 0 {
-				assign(lhs, n.Values)
+				assign(lhs, n.Values, true)
 			}
 		case *ast.RangeStmt:
 			for _, e := range []ast.Expr{n.Key, n.Value} {
-				if v := pkgVar(e); v != nil && hasPointers(v.Type()) {
-					a.shared[v] = true
+				if v := pkgVar(e); v != nil {
+					a.assigned[v] = true
+					if hasPointers(v.Type()) {
+						a.shared[v] = true
+					}
 				}
+			}
+		case *ast.UnaryExpr:
+			if v := pkgVar(n.X); n.Op == token.AND && v != nil {
+				a.assigned[v] = true
+			}
+		case *ast.SelectorExpr:
+			if v := pkgVar(n.X); v != nil && takesAddress(info, n) {
+				a.assigned[v] = true
 			}
 		}
 		return true
@@ -654,6 +905,36 @@ func isPkgVar(v *types.Var) bool {
 	return v.Pkg() != nil && v.Parent() == v.Pkg().Scope()
 }
 
+// isTime reports whether t is time.Time, whose values count as having no
+// pointers: a Time points to its Location, but no code writes the Location
+// through it. class does not track the pointer a Time returns.
+func isTime(t types.Type) bool {
+	n, ok := types.Unalias(t).(*types.Named)
+	return ok && n.Obj().Name() == "Time" && n.Obj().Pkg() != nil && n.Obj().Pkg().Path() == "time"
+}
+
+// timeField reports whether e is a field of a time.Time.
+func timeField(info *types.Info, e ast.Expr) bool {
+	sel, ok := ast.Unparen(e).(*ast.SelectorExpr)
+	if !ok || info.Selections[sel] == nil {
+		return false
+	}
+	t := info.TypeOf(sel.X)
+	if p, ok := under(t).(*types.Pointer); ok {
+		t = p.Elem()
+	}
+	return isTime(t)
+}
+
+// elemType returns the type of the elements of a slice, or t for another
+// type.
+func elemType(t types.Type) types.Type {
+	if s, ok := under(t).(*types.Slice); ok {
+		return s.Elem()
+	}
+	return t
+}
+
 // hasPointers reports whether a value of type t may reach memory that code
 // holding it can change: through pointers, slices, maps and channels, also
 // in fields and elements and behind interfaces.
@@ -665,11 +946,14 @@ func hasPointersSeen(t types.Type, seen map[types.Type]bool) bool {
 	if t == nil {
 		return true
 	}
+	if isTime(t) {
+		return false
+	}
 	switch u := under(t).(type) {
 	case *types.Basic:
 		return u.Kind() == types.UnsafePointer
 	case *types.Signature:
-		return false // calling a function value is impure anyway
+		return false // calling a function value is accounted for on its own
 	case *types.Struct:
 		if seen[t] {
 			return false
@@ -723,8 +1007,15 @@ func (a *effAnalysis) nodeOf(body ast.Node, info *types.Info, params []*types.Va
 	}
 	t := a.tops[top]
 	if t == nil {
-		t = &effTop{node: top, params: map[*types.Var]bool{}}
+		t = &effTop{node: top, params: map[*types.Var]bool{}, assigned: map[*types.Var]bool{}, addressed: map[*types.Var]bool{}}
 		a.tops[top] = t
+		mark := func(m map[*types.Var]bool, e ast.Expr) {
+			if id, ok := ast.Unparen(e).(*ast.Ident); ok {
+				if v, ok := info.Uses[id].(*types.Var); ok {
+					m[v] = true
+				}
+			}
+		}
 		ast.Inspect(top, func(n ast.Node) bool {
 			var fl []*ast.FieldList
 			switch n := n.(type) {
@@ -732,6 +1023,24 @@ func (a *effAnalysis) nodeOf(body ast.Node, info *types.Info, params []*types.Va
 				fl = []*ast.FieldList{n.Recv, n.Type.Params}
 			case *ast.FuncLit:
 				fl = []*ast.FieldList{n.Type.Params}
+			case *ast.AssignStmt:
+				for _, l := range n.Lhs {
+					mark(t.assigned, l)
+				}
+			case *ast.RangeStmt:
+				for _, l := range []ast.Expr{n.Key, n.Value} {
+					if l != nil {
+						mark(t.assigned, l)
+					}
+				}
+			case *ast.UnaryExpr:
+				if n.Op == token.AND {
+					mark(t.addressed, n.X)
+				}
+			case *ast.SelectorExpr:
+				if takesAddress(info, n) {
+					mark(t.addressed, n.X)
+				}
 			}
 			for _, l := range fl {
 				if l == nil {
@@ -771,19 +1080,45 @@ func (a *effAnalysis) litNode(lit *ast.FuncLit, info *types.Info, top *effTop) *
 // effFunc is what a call calls: a node, or a function without effects
 // (effFree), or nothing the analysis knows.
 type effFunc struct {
-	node *effNode
-	free bool
-	fn   *types.Func // a declared function or method
-	recv ast.Expr    // the receiver expression of a method value
-	sel  *types.Selection
+	node  *effNode
+	free  bool
+	from  []ast.Expr  // what the results of a free call may reach
+	param *types.Var  // the parameter whose function value it is
+	fn    *types.Func // a declared function or method
+	recv  ast.Expr    // the receiver expression of a method value
+	sel   *types.Selection
 }
 
 // callee finds what call calls.
 func (a *effAnalysis) callee(info *types.Info, top *effTop, locals map[*types.Var][]ast.Expr, call *ast.CallExpr) effFunc {
-	fun := ast.Unparen(call.Fun)
+	return a.funcOf(info, top, locals, call.Fun, call)
+}
+
+// funcValue finds the function that the function value e is: a function
+// literal, a declared function, a local variable only ever assigned one
+// function literal, or a parameter.
+func (a *effAnalysis) funcValue(info *types.Info, top *effTop, locals map[*types.Var][]ast.Expr, e ast.Expr) effFunc {
+	e = ast.Unparen(e)
+	if info.Types[e].IsNil() {
+		return effFunc{free: true} // calling it panics
+	}
+	if call, ok := e.(*ast.CallExpr); ok {
+		if tv := info.Types[call.Fun]; tv.IsType() && len(call.Args) == 1 {
+			return a.funcValue(info, top, locals, call.Args[0])
+		}
+		return effFunc{}
+	}
+	return a.funcOf(info, top, locals, e, nil)
+}
+
+// funcOf finds the function that fun is, which call calls, if call is not
+// nil.
+func (a *effAnalysis) funcOf(info *types.Info, top *effTop, locals map[*types.Var][]ast.Expr, fun ast.Expr, call *ast.CallExpr) effFunc {
+	fun = ast.Unparen(fun)
+	index := false
 	switch f := fun.(type) {
 	case *ast.IndexExpr:
-		fun = ast.Unparen(f.X)
+		fun, index = ast.Unparen(f.X), true
 	case *ast.IndexListExpr:
 		fun = ast.Unparen(f.X)
 	}
@@ -797,11 +1132,17 @@ func (a *effAnalysis) callee(info *types.Info, top *effTop, locals map[*types.Va
 		case *types.Func:
 			c.fn = obj
 		case *types.Var:
+			if top.addressed[obj] || index {
+				return c // changed through its address, maybe, or an element
+			}
 			// A local variable only ever assigned one function literal.
 			if rhs := locals[obj]; len(rhs) == 1 && rhs[0] != nil {
 				if lit, ok := ast.Unparen(rhs[0]).(*ast.FuncLit); ok {
 					c.node = a.litNode(lit, info, top)
 				}
+			}
+			if top.params[obj] && !top.assigned[obj] {
+				c.param = obj
 			}
 			return c
 		}
@@ -811,6 +1152,9 @@ func (a *effAnalysis) callee(info *types.Info, top *effTop, locals map[*types.Va
 		case c.sel == nil:
 			c.fn, _ = info.Uses[f.Sel].(*types.Func)
 		case c.sel.Kind() == types.MethodVal:
+			if call == nil {
+				return effFunc{} // a method value
+			}
 			c.fn, _ = c.sel.Obj().(*types.Func)
 			c.recv = f.X
 		case c.sel.Kind() == types.MethodExpr:
@@ -823,9 +1167,17 @@ func (a *effAnalysis) callee(info *types.Info, top *effTop, locals map[*types.Va
 	c.fn = c.fn.Origin()
 	// A function of effFree that is async in this program (os.Getenv,
 	// whose sync.Once may wait) is an effect, as the lowering awaits it.
-	if !a.p.async[c.fn] && (effFree[c.fn.FullName()] || constPattern(info, c.fn, call)) {
-		c.free = true
-		return c
+	if !a.p.async[c.fn] {
+		if effFree[c.fn.FullName()] || call != nil && (constPattern(info, c.fn, call) || a.plainFormat(info, c.fn, call)) {
+			c.free = true
+			return c
+		}
+		if call != nil {
+			if from, ok := effFreeArgs(info, c.fn, call); ok {
+				c.free, c.from = true, from
+				return c
+			}
+		}
 	}
 	if abstractMethod(c.fn) {
 		if c.recv != nil {
@@ -861,10 +1213,11 @@ type effBody struct {
 	calls  map[*ast.CallExpr]effFunc // the callees
 	// Locals that may reach the same memory (one assigned a value derived
 	// from another, such as its address) share a group and a class.
-	group map[*types.Var]*types.Var
-	cls   map[*types.Var]effTarget // by group
-	rets  []ast.Expr               // return values
-	sum   effSummary
+	group  map[*types.Var]*types.Var
+	cls    map[*types.Var]effTarget // by group
+	rets   []ast.Expr               // return values
+	ranged []ast.Expr               // the functions ranged over
+	sum    effSummary
 }
 
 // scan collects the locals of n's top and the callees of n, which are n's
@@ -918,9 +1271,23 @@ func (a *effAnalysis) scan(n *effNode) *effBody {
 			return
 		}
 		ast.Inspect(e, func(x ast.Node) bool {
-			if id, ok := x.(*ast.Ident); ok {
-				if u := local(id); u != nil && u != v && hasPointers(u.Type()) {
+			switch x := x.(type) {
+			case *ast.Ident:
+				if u := local(x); u != nil && u != v && hasPointers(u.Type()) {
 					b.union(v, u)
+				}
+			case *ast.CallExpr:
+				if bi := builtinOf(info, ast.Unparen(x.Fun)); bi != nil && bi.Name() == "append" && x.Ellipsis.IsValid() && !hasPointers(elemType(info.TypeOf(x.Args[1]))) {
+					// Only the elements of the second slice are copied.
+					ast.Inspect(x.Args[0], func(y ast.Node) bool {
+						if id, ok := y.(*ast.Ident); ok {
+							if u := local(id); u != nil && u != v && hasPointers(u.Type()) {
+								b.union(v, u)
+							}
+						}
+						return true
+					})
+					return false
 				}
 			}
 			return true
@@ -966,14 +1333,19 @@ func (a *effAnalysis) scan(n *effNode) *effBody {
 				assign(lhs, x.Values)
 			}
 		case *ast.RangeStmt:
+			src := x.X
+			if isFuncType(info.TypeOf(x.X)) {
+				b.ranged = append(b.ranged, x.X)
+				src = nil // whatever the function yields
+			}
 			for _, e := range []ast.Expr{x.Key, x.Value} {
 				if e == nil {
 					continue
 				}
 				if v := local(e); v != nil {
 					// An element of what is ranged over.
-					b.locals[v] = append(b.locals[v], x.X)
-					mentions(v, x.X)
+					b.locals[v] = append(b.locals[v], src)
+					mentions(v, src)
 				}
 			}
 		case *ast.TypeSwitchStmt:
@@ -1003,11 +1375,22 @@ func (a *effAnalysis) scan(n *effNode) *effBody {
 	if !n.scanned {
 		n.scanned = true
 		seen := map[*effNode]bool{}
-		for _, c := range b.calls {
+		dep := func(c effFunc) {
 			if c.node != nil && c.node.node != nil && !seen[c.node] { // not a model
 				seen[c.node] = true
 				n.deps = append(n.deps, c.node)
 			}
+		}
+		for call, c := range b.calls {
+			dep(c)
+			for _, e := range call.Args {
+				if isFuncType(info.TypeOf(e)) {
+					dep(a.funcValue(info, n.top, b.locals, e))
+				}
+			}
+		}
+		for _, e := range b.ranged {
+			dep(a.funcValue(info, n.top, b.locals, e))
 		}
 		sort.Slice(n.deps, func(i, j int) bool { return n.deps[i].node.Pos() < n.deps[j].node.Pos() })
 	}
@@ -1108,6 +1491,9 @@ func (b *effBody) class(e ast.Expr) effTarget {
 		}
 	case *ast.SelectorExpr:
 		if sel := info.Selections[e]; sel != nil {
+			if timeField(info, e) {
+				return effUnknownT // the Location of a Time
+			}
 			if sel.Kind() == types.FieldVal {
 				return b.class(e.X)
 			}
@@ -1132,9 +1518,12 @@ func (b *effBody) class(e ast.Expr) effTarget {
 		return b.class(e.X)
 	case *ast.UnaryExpr:
 		if e.Op == token.AND {
-			return b.class(e.X)
+			return b.addrClass(e.X)
 		}
 	case *ast.SliceExpr:
+		if _, ok := under(info.TypeOf(e.X)).(*types.Array); ok {
+			return b.addrClass(e.X) // the slice shares the array
+		}
 		return b.class(e.X)
 	case *ast.TypeAssertExpr:
 		return b.class(e.X)
@@ -1169,8 +1558,11 @@ func (b *effBody) class(e ast.Expr) effTarget {
 			case "make", "new":
 				return effFreshT
 			case "append":
-				c := effFreshT
-				for _, a := range e.Args {
+				c := b.class(e.Args[0])
+				for _, a := range e.Args[1:] {
+					if e.Ellipsis.IsValid() && !hasPointers(elemType(info.TypeOf(a))) {
+						continue // the elements are copied
+					}
 					c = c.join(b.class(a))
 				}
 				return c
@@ -1182,6 +1574,16 @@ func (b *effBody) class(e ast.Expr) effTarget {
 	return effUnknownT
 }
 
+// addrClass is the class of what &x reaches: the variable x is in, which a
+// write through the pointer writes, and what x's value reaches.
+func (b *effBody) addrClass(x ast.Expr) effTarget {
+	l := b.loc(x)
+	if l.class == effLocal {
+		l = effFreshT
+	}
+	return l.join(b.class(x))
+}
+
 // resultClass is the class of what the results of call reach.
 func (b *effBody) resultClass(call *ast.CallExpr) effTarget {
 	c, ok := b.calls[call]
@@ -1189,7 +1591,14 @@ func (b *effBody) resultClass(call *ast.CallExpr) effTarget {
 	case !ok:
 		return effUnknownT
 	case c.free:
-		return effFreshT
+		if c.fn != nil && effShared[c.fn.FullName()] {
+			return effUnknownT
+		}
+		t := effFreshT
+		for _, e := range c.from {
+			t = t.join(b.class(e))
+		}
+		return t
 	case c.node == nil:
 		return effUnknownT
 	}
@@ -1273,7 +1682,7 @@ func (b *effBody) store(lhs ast.Expr, e ast.Expr) {
 	if t.class != effLocal {
 		b.sum.record(t, func() string { return "write at " + b.where(pos) })
 	}
-	if e != nil && !hasPointers(b.info.TypeOf(e)) {
+	if e != nil && !hasPointers(b.info.TypeOf(e)) || timeField(b.info, lhs) {
 		return
 	}
 	var c effTarget
@@ -1362,12 +1771,7 @@ func (b *effBody) args(call *ast.CallExpr, c effFunc) []effTarget {
 func (b *effBody) recvClass(x ast.Expr, sel *types.Selection, fn *types.Func) effTarget {
 	if _, ptrRecv := types.Unalias(fn.Signature().Recv().Type()).(*types.Pointer); ptrRecv {
 		if _, ptrX := under(b.info.TypeOf(x)).(*types.Pointer); !ptrX && (len(sel.Index()) == 1 || !embeddedPointer(b.info.TypeOf(x), sel.Index())) {
-			// &x: a write through the receiver writes x.
-			l := b.loc(x)
-			if l.class == effLocal {
-				return b.class(x).join(effFreshT)
-			}
-			return l
+			return b.addrClass(x)
 		}
 	}
 	return b.class(x)
@@ -1409,15 +1813,21 @@ func (a *effAnalysis) analyze(n *effNode) effSummary {
 		case *ast.IncDecStmt:
 			b.store(x.X, x.X)
 		case *ast.RangeStmt:
+			src := x.X
 			switch under(info.TypeOf(x.X)).(type) {
-			case *types.Chan, *types.Signature:
+			case *types.Chan:
 				pos := x.Pos()
-				s.taint(func() string { return "range over a channel or function at " + b.where(pos) })
+				s.taint(func() string { return "range over a channel at " + b.where(pos) })
+			case *types.Signature:
+				// It calls the function with the loop's body, whose effects
+				// are among this function's own.
+				b.callValue(x.X, nil, x.Pos())
+				src = nil // whatever the function yields
 			}
 			if x.Tok == token.ASSIGN {
 				for _, l := range []ast.Expr{x.Key, x.Value} {
 					if l != nil {
-						b.store(l, x.X)
+						b.store(l, src)
 					}
 				}
 			}
@@ -1471,8 +1881,11 @@ func (b *effBody) call(call *ast.CallExpr) {
 	if bi := builtinOf(info, fun); bi != nil {
 		switch bi.Name() {
 		case "append":
-			// Writes the elements after the length of the first argument.
-			b.storeElems(call.Args[0], call.Args[1:], call.Ellipsis.IsValid(), pos)
+			// Writes the elements after the length of the first argument,
+			// unless it has no spare capacity.
+			if !b.full(call.Args[0]) {
+				b.storeElems(call.Args[0], call.Args[1:], call.Ellipsis.IsValid(), pos)
+			}
 		case "copy":
 			b.storeElems(call.Args[0], call.Args[1:], true, pos)
 		case "clear", "delete":
@@ -1488,6 +1901,37 @@ func (b *effBody) call(call *ast.CallExpr) {
 	}
 	c := b.calls[call]
 	if c.free {
+		return
+	}
+	if c.param != nil {
+		// What it does with its arguments depends on the function the
+		// caller passes: it may write the memory they reach, and call the
+		// function values among them. A value of a type parameter may be
+		// one, which only the caller knows.
+		var passed []effTarget
+		for _, e := range call.Args {
+			t := info.TypeOf(e)
+			if isFuncType(t) {
+				b.callValue(e, []effTarget{effUnknownT}, pos)
+				continue
+			}
+			if r, ok := t.(*types.Tuple); ok { // f(g())
+				for v := range r.Variables() {
+					if isFuncType(v.Type()) {
+						s.taint(func() string { return "call of a function value a call returned at " + b.where(pos) })
+					}
+					if isTypeParam(v.Type()) {
+						passed = append(passed, effFuncsT)
+					}
+				}
+			} else if isTypeParam(t) {
+				passed = append(passed, effFuncsT)
+			}
+			if hasPointers(t) {
+				passed = append(passed, b.class(e))
+			}
+		}
+		s.callsParam(c.param, passed)
 		return
 	}
 	if c.node == nil {
@@ -1507,10 +1951,34 @@ func (b *effBody) call(call *ast.CallExpr) {
 	for v := range cs.globals {
 		s.record(effTarget{effGlobal, v}, nil)
 	}
-	if len(cs.writes) == 0 {
+	if len(cs.writes) == 0 && len(cs.calls) == 0 {
 		return
 	}
 	args := b.args(call, c)
+	for v, passed := range cs.calls {
+		// The classes of what it passes to the function value, in terms of
+		// this function.
+		var ts []effTarget
+		for t := range passed {
+			if t.class == effParam {
+				if i := slices.Index(c.node.params, t.v); i >= 0 {
+					if i >= len(args) {
+						t = effUnknownT
+					} else {
+						t = args[i]
+					}
+				}
+			}
+			ts = append(ts, t)
+		}
+		if i := slices.Index(c.node.params, v); i < 0 {
+			s.callsParam(v, ts) // of an enclosing function
+		} else if e := argOf(call, c, i); e != nil {
+			b.callValue(e, ts, pos)
+		} else {
+			s.taint(func() string { return "call of a function value by " + c.node.name + " at " + b.where(pos) })
+		}
+	}
 	for v := range cs.writes {
 		i := -1
 		for j, p := range c.node.params {
@@ -1530,6 +1998,94 @@ func (b *effBody) call(call *ast.CallExpr) {
 			s.taint(func() string { return "call of " + c.node.name + " at " + b.where(pos) })
 		}
 	}
+}
+
+// full reports whether e is a package-level variable that holds a slice as
+// long as its capacity, so that append copies it: one declared with a
+// composite literal and never assigned again.
+func (b *effBody) full(e ast.Expr) bool {
+	var id *ast.Ident
+	switch e := ast.Unparen(e).(type) {
+	case *ast.Ident:
+		id = e
+	case *ast.SelectorExpr:
+		if b.info.Selections[e] != nil {
+			return false
+		}
+		id = e.Sel
+	default:
+		return false
+	}
+	v, ok := b.info.Uses[id].(*types.Var)
+	if !ok || b.a.assigned[v] {
+		return false
+	}
+	_, lit := ast.Unparen(b.a.inits[v].expr).(*ast.CompositeLit)
+	return lit
+}
+
+// callValue accounts for calling the function value e with arguments of the
+// classes passed.
+func (b *effBody) callValue(e ast.Expr, passed []effTarget, pos token.Pos) {
+	s := &b.sum
+	c := b.a.funcValue(b.info, b.top, b.locals, e)
+	switch {
+	case c.free:
+		return
+	case c.param != nil:
+		s.callsParam(c.param, passed)
+		return
+	case c.node == nil:
+		s.taint(func() string { return "call of a function value at " + b.where(pos) })
+		return
+	}
+	cs := &c.node.sum
+	if cs.impure {
+		s.taint(func() string { return "call of " + c.node.name })
+		return
+	}
+	for v := range cs.globals {
+		s.record(effTarget{effGlobal, v}, nil)
+	}
+	for v := range cs.writes {
+		if !slices.Contains(c.node.params, v) {
+			s.record(effTarget{effParam, v}, nil) // of an enclosing function
+			continue
+		}
+		for _, t := range passed {
+			s.record(t, func() string { return "call of " + c.node.name + " writing what it is passed at " + b.where(pos) })
+		}
+	}
+	for v, ps := range cs.calls {
+		switch {
+		case !slices.Contains(c.node.params, v):
+			s.callsParam(v, slices.Collect(maps.Keys(ps)))
+		case ps[effFuncsT] || slices.Contains(passed, effFuncsT):
+			// It calls a function value it is passed. The code that passes
+			// one accounts for that (call) where its type there is a
+			// function type, not where it is a type parameter.
+			s.taint(func() string { return "call of a value of a type parameter at " + b.where(pos) })
+		}
+	}
+}
+
+// argOf returns the argument that call passes for parameter i of c, the
+// receiver first, or nil if it is not one expression of the call.
+func argOf(call *ast.CallExpr, c effFunc, i int) ast.Expr {
+	args := call.Args
+	params := len(c.node.params)
+	variadic := false
+	if c.fn != nil {
+		variadic = c.fn.Signature().Variadic()
+		if c.recv != nil {
+			i--
+			params--
+		}
+	}
+	if i < 0 || i >= len(args) || variadic && i == params-1 || len(args) == 1 && params > 1 {
+		return nil
+	}
+	return args[i]
 }
 
 // storeElems accounts for append or copy writing the elements elems (one
@@ -1573,6 +2129,26 @@ func embeddedPointer(t types.Type, index []int) bool {
 		}
 	}
 	return false
+}
+
+// takesAddress reports whether the method value or call e, x.M, takes x's
+// address: M has a pointer receiver and x is not a pointer.
+func takesAddress(info *types.Info, e *ast.SelectorExpr) bool {
+	sel := info.Selections[e]
+	return sel != nil && sel.Kind() == types.MethodVal && !isPtr(sel.Recv()) && isPtr(sel.Obj().(*types.Func).Signature().Recv().Type())
+}
+
+func isPtr(t types.Type) bool {
+	_, ok := under(t).(*types.Pointer)
+	return ok
+}
+
+func isFuncType(t types.Type) bool {
+	if t == nil {
+		return false
+	}
+	_, ok := under(t).(*types.Signature)
+	return ok
 }
 
 func builtinOf(info *types.Info, e ast.Expr) *types.Builtin {
@@ -1653,6 +2229,9 @@ func (s *effSummary) join(o *effSummary) {
 	}
 	for v := range o.globals {
 		s.record(effTarget{effGlobal, v}, nil)
+	}
+	for v, passed := range o.calls {
+		s.callsParam(v, slices.Collect(maps.Keys(passed)))
 	}
 	s.result = s.result.join(o.result)
 }

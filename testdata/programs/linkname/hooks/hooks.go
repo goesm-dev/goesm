@@ -24,6 +24,15 @@ func after(name string) {
 	calls = append(calls, "after "+name)
 }
 
+// waiter returns a function that waits, as only its body says.
+func waiter(name string) func() string {
+	return func() string {
+		c := make(chan string, 1)
+		c <- "waited for " + name
+		return <-c
+	}
+}
+
 //go:linkname pushed main.pushed
 func pushed(x int) int
 

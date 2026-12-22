@@ -10,6 +10,14 @@ v0.0.1-beta.9 以降に `main` に入った変更です。差分は [v0.0.1-beta
 
 ### バンドルサイズ
 
+- 1 つの Connect サービスのクライアントは、minify 後 2.10 MB から 1.72 MB (gzip で 515 KB から 424 KB、`TestUseCaseWebClient`) になりました。リクエストを `fetch` で送るのに、`http.DefaultTransport` の `Proxy` フィールドが持つ `ProxyFromEnvironment` が、国際化ドメイン名の表とともに残っていました。protobuf は古い形で生成されたメッセージの method を `reflect.Value.Call` で呼びます。この呼び出しがあるプログラムでは、reflection がどの関数フィールドも読んで呼べるとみなしていました。`v.MethodByName("M").Call(nil)` や `reflect.Method` の `Func` の呼び出しのように、呼ぶものが必ず reflection で探した method で、引数も reflection で読んだ値でなければ、フィールドの関数を呼ぶとはみなしません。
+- 標準ライブラリの関数を reflection だけが struct のフィールドから読み、プログラム自身のフィールドに入れてプログラムが呼ぶ場合に、その関数が残るようになりました。`http.DefaultTransport` の `Proxy` を `reflect.ValueOf(&hooks).Elem().Field(0).Set(v.FieldByName("Proxy"))` で入れて呼ぶと、「was left out as never called」で panic していました。到達するコードが同じ signature の関数値を呼ぶとき、こうした関数は呼ばれるとみなします。
+- 使われないパッケージ変数が、ふつうの呼び出しで初期化されていても、標準ライブラリを残さなくなりました。タイムゾーン、時刻、コピーや並べ替えをした slice、書式化したエラー、解析した数値と URL、logger を変数に持つパッケージから、どれも使わない関数を 1 つだけ呼ぶプログラムは、minify 後 305 KB から 15.7 KB (gzip で 89 KB から 6.0 KB、`TestBundleSize/unusedvars`) になります。定数のためだけに `net/http` を import するプログラムは 112 KB から 11.5 KB (gzip で 35 KB から 4.7 KB、`httpstatus`) になります。パッケージの初期化の解析 (`internal/lower/effects.go`) は、これらの初期化子を副作用とみなしていました:
+  - block する関数の解析と副作用のない初期化子の解析は、どちらの結果も変わらなくなるまで繰り返します。到達できなくなったコードについては、前の回で分かったことをそのまま使うようになりました。これまでは最初の保守的な結果に戻していたので、ある関数を呼ぶのが初期化子だけのとき、その初期化子を省くと再び副作用があるとみなされ、1 回おきに残っていました。log パッケージの `std` がその例です。`New` は書き込み中も保持される mutex を lock するため、`os.Stderr` と syscall も残っていました。
+  - 渡された関数値を呼ぶ関数は、関数リテラルか宣言された関数を渡すとき、未知の副作用ではなくその関数の副作用を持ちます。`strings.ToUpper`、`strings.Fields`、`strings.Map`、`slices.SortFunc` と、プログラム自身の関数が当てはまります。
+  - `time.FixedZone`、各部分から作る時刻と解析した時刻、`log.New`、`slices.Concat`、`slices.Clone`、`maps.Clone`、`maps.Keys` などに対する `slices.Sorted` と `slices.Collect`、method を持たない値の `fmt.Sprintf` と `fmt.Errorf`、`url.Parse`、`netip` の解析関数、数値を書式化する native は、結果のほかに効果を持ちません。複合リテラルで宣言し、代入しないパッケージ変数への append は、コピーを作ります。
+  - `crypto/internal/fips140/check` は、`GODEBUG` が FIPS 140 モードを求めているかを runtime に尋ねます。これまでは crypto のパッケージを import するすべてのプログラムに、`internal/godebug` が bisect の処理とともに残っていました。
+- `//goesm:import` で JavaScript から import するパッケージ変数のうち、型が `js.Value` のものは pure な式で宣言します。使われなければ、バンドラーはその変数を省きます。import 元のモジュールも、それ自身に副作用がなければ省きます。ほかの型への変換は getter など値の側のコードを実行することがあるので、使われなくても残ります。
 - 定数のためだけに `net/http` を import するプログラム (switch の中の `http.StatusNotFound`) は minify 後 390 KB から 111 KB (gzip で 114 KB から 35 KB、`TestBundleSize/httpstatus`) に、`http.Get` を呼ぶプログラムは 603 KB から 562 KB (`httpget`) になりました。net/http を import すると、パッケージの初期化の解析が副作用とみなす初期化子が実行され、fmt、math/big、サーバー、X.509、GODEBUG の表がこのようなプログラムすべてに残っていました:
   - `//go:linkname` の提供側は、到達できるコードがそれを引き込む関数を呼ぶときだけ残し、そのシンボルを登録します。net/http は net/textproto の `readMIMEHeader` を引き込み、MIME のパーサーが fmt とともに残っていました。
   - net/http のサーバーは、リクエストを処理する関数を `init` 関数ではなくパッケージ変数の初期化子で runtime に渡します。その変数は `ListenAndServe` が読みます。エントリーのパッケージに `Handler` を返すエクスポートされた関数があるプログラムでは、export のラッパーがその `Handler` から fetch ハンドラーを作るので、初期化子を必ず実行します。
@@ -29,7 +37,9 @@ v0.0.1-beta.9 以降に `main` に入った変更です。差分は [v0.0.1-beta
 
 ### 性能
 
+- `strings.Index`・`LastIndex`・`Count`・`Replace`・`ReplaceAll`・`HasPrefix`・`HasSuffix` と、これらを使って探す `Contains`・`Cut`・`IndexRune`・`SplitN`・`TrimPrefix` などは、エンジンの `indexOf`・`lastIndexOf`・`replaceAll`・`startsWith`・`endsWith` を使います。Go の文字列のコードユニットはそのバイトなので、同じバイトが同じ位置で見つかります。これまでは Go の本体が JavaScript で先頭のバイトを探してから Rabin-Karp のハッシュに切り替え、比較のたびに部分文字列を作っていました (`testdata/programs/strfuncs`)。40 バイトのテキストから 400 個のキーをそれぞれ探す処理は、Node.js で 37 µs が 20 µs に、Bun で 49 µs が 15 µs になります。
 - 値をコピーしない型への型アサーション（`v.(float64)` や `s, ok := v.(string)`。complex 以外の基本型、ポインター、スライス、マップ、チャネル、関数）は、ランタイムの汎用の `typeIs` と `copy`、型のゼロ値の関数を呼ばずに、動的な型をその型と比べます。このような値を持つマップの読み出し（`m[k]`、`v, ok := m[k]`、`m[k] += x`）は、ゼロ値を作る関数の代わりにゼロ値そのものを受け取ります（`testdata/programs/assertplain`）。復号した文書の 400 個のレイヤーを `map[string]any` の添字と comma-ok のアサーションで読む処理は、Node.js で 0.28〜0.30 ms から 0.19〜0.20 ms に、Bun で 0.36〜0.38 ms から 0.32〜0.35 ms になりました。ネイティブの Go は 0.17 ms です。
+- `float64` に対する、書式 `'f'`・最短の桁（精度 -1）の `strconv.FormatFloat` と `AppendFloat` は、1e-6 以上 1e21 未満の数では、エンジン自身の数の書式をそのまま返します。この範囲では桁が同じで、指数も付きません。これまでは桁をいったん分解して組み立て直していました（`testdata/programs/floatconv`）。20,000 個の数を追加する処理は、Node.js で 4.8〜5.2 ms から 1.26〜1.32 ms に、Bun で 8.2〜9.2 ms から 1.06〜1.30 ms になりました。ネイティブの Go は 0.61 ms です。
 - nil の空インターフェース・`map[string]any`・`[]any` への `json.Unmarshal` は、テキストを JavaScript で走査する代わりに、エンジンの `JSON.parse` で読み、その結果を Go の値に変換します。引数の `[]byte` は、先に Go の文字列を作らずにバイトから復号します。不正な UTF-8、範囲外の数、100 段より深い入れ子、構文エラーは、これまでどおり 1 パスの復号器と Go のコードに回ります。オブジェクトで名前が繰り返されたテキストも同じです。変換は作った文字列の数をテキストの引用符の数と比べて、これを見分けます。`JSON.parse` は最後より前の値を捨てますが、Go はその中の範囲外の数や深すぎる入れ子をエラーにします。また、lone surrogate だけが違う名前は同じ Go の文字列になり、`JSON.parse` の名前の順では違う値が残ります（`testdata/programs/jsonuntyped`）。エディターのような 106 KB の JSON を `any` に復号する時間は、Node.js で 0.99〜1.04 ms から 0.81〜0.87 ms に、Bun で 1.24〜1.27 ms から 0.95〜0.98 ms になりました。テキストにエスケープした引用符があるときは 0.85〜0.90 ms と 1.09〜1.11 ms です。ネイティブの Go は 1.6 ms です。
 - `json.Encoder` の `Encode` は、`json.Marshal` と同じく単純な型の値をランタイムで符号化し、`SetEscapeHTML` と `SetIndent` に従います。Go 1.27 では json v2 を通り、そのオプションは `uint64` のフラグ、つまり goesm では BigInt でした。文字列の構造体・構造体のスライス・ポインターを持つ値を 1,000 回符号化すると、Node で 33 → 6.4 ms、Bun で 49 → 7.4 ms、`SetEscapeHTML(false)` では 28 → 4.5 ms と 45 → 4.6 ms になります。それ以外の値（`MarshalJSON` メソッド、チャネルなど）は Go と同じく json v2 で符号化します（`testdata/programs/jsonencoder`）。
 - ローカルの slice 変数の `x = append(x, ...)` は、ほかの変数がその変数の slice header を持っていない間、その場で追加します。容量に収まれば要素を書き込んで header の長さを増やし、append のたびに新しい header を作ることはしません。対象は、関数リテラルから参照されず、アドレスも取られない変数です。変数の隣のフラグは変数への append で立ち、ほかの代入と、header をコピーしうるすべての使い方 (関数に渡す、格納する、interface に変換する) で下ります。そのあとの append はこれまでどおり新しい header を作ります。構造体型のエクスポートされない slice のフィールド (バイト列を書くメソッドの `w.b = append(w.b, c)` など) も、同じようにその場で追加します。フラグは構造体のプロパティです。対象は、パッケージがそのフィールドを、関数リテラルから参照されないポインタ型のローカル変数と引数から直接だけ選択し、追加する値を関数呼び出しなしで計算するフィールドです。構造体のコピーは自分の header を持ちます (`testdata/programs/appendinplace`)。容量を超えた slice は穴のない配列にコピーします。23 KB の文字列を 1 バイトずつエスケープして `[]byte` にする処理は Node.js で 250 µs から 140 µs、Bun で 205 µs から 160 µs に、書き込み用の構造体のメソッドで 61 KB の JSON を書く処理は 530 µs から 400 µs、660 µs から 430 µs に、nil の slice に 20,000 個の `int` を追加する処理は 420 µs から 315 µs、930 µs から 260 µs になりました。
@@ -53,10 +63,20 @@ v0.0.1-beta.9 以降に `main` に入った変更です。差分は [v0.0.1-beta
 - 型が interface 型を実装するかどうか (interface 型への型アサーションと型 switch が調べます) を、型ごとにキャッシュします。protobuf はメッセージを `protoreflect.Message` にアサートし、アサートのたびにその 16 個のメソッドを探していました。
 - JSON のコーデックを使う connect-go クライアントのローカルサーバーへの unary 呼び出しは、Node.js で 3.7 ms から 2.6 ms、Bun で 3.2 ms から 1.9 ms になりました。`fetch` をプロセス内で応答させたクライアント自身の処理は、1.66 ms から 0.86 ms と 3.66 ms から 1.34 ms になりました。
 - go-toml による TOML 文書のデコードとエンコードは Bun で 16 ms から 10 ms (`compare/invoice`)、goldmark による GFM のレンダリングは 3.7 ms から 2.4 ms (`compare/gfm`) になりました。
+- blocking 解析は、より多くの動的呼び出しについて、届き得る先を絞り込みます (`testdata/programs/asyncprecise`)。block する値をほかの経路で格納した場合の呼び出しは、これまでどおり待ちます (`testdata/programs/asyncflows`)。
+  - interface 型の変数、unexported な struct の field、parameter、結果は、次の条件を満たすとき、その型の method だけを呼ぶとみなします (`internal/lower/ifacevars.go`)。条件は、既知の型の値しか持たないこと、アドレスを取られないこと、値をすべて代入・composite literal・引数・return から受け取ることです。これまでは `Read` が待つ `io.Reader` が 1 つあると、`io.Reader` を通したすべての `Read` が block していました。`crypto/rand.Reader` を通して `crypto/rand.Read` も async になっていました。同じ generic なコードから届くデコーダーの reader を通して、`json.Encoder.Encode` も async になっていました。パッチした `regexp` のエンジンのうち `inputString` と `inputBytes` しか読まないものは、それ自体が同期になり、`$sync` の複製を作りません。
+  - 関数型の変数は、関数を返す結果が既知である宣言された関数の呼び出しからも値を受け取れます。`var copyenv = sync.OnceFunc(f)` がその例です。これまではプログラムのどこかで `func()` が block すると、`syscall` の `copyenv` を通して `os.Getenv` が async になっていました。さらに、`New` からそれを呼ぶ `sync.Pool` を通して、`fmt`、`regexp`、`encoding/json` も async になっていました。
+  - 一部の関数値は、値が既知である関数型の変数にしか格納されません。その変数も、呼び出し、同種の変数への格納、nil との比較にしか使われません。このような関数値は、同じ signature を持つ未知の関数値の呼び出しでは数えません。package 変数にある block する `func(string) string` があっても、`[]func(string) string` を通した呼び出しは async になりません。
+  - 一度も実行されない関数の中の関数リテラルにある呼び出しは、引数に渡す関数を数えなくなりました。これまでは `sync.OnceFunc` を使わないプログラムでも、その結果が呼ぶ `sync.Once.Do` が async になることがありました。
+  - JavaScript から Go に渡る値は、これまでどおり未知として扱います。対象は、JavaScript が呼ぶ関数と method (entry の関数と、JavaScript が受け取る handle の method) の引数と、Go が JavaScript に渡す関数値です。後者には、これらの関数と method の結果と、`//goesm:import` の関数の引数があり、JavaScript はそれを Go に渡し返すことがあります (`test/js/poc.test.mjs`)。
 
 ### 修正
 
+- ビルドの実行中に編集されたファイルについて、モジュールキャッシュが誤った module を残さないようになりました。goesm はファイルを parse したあと、キャッシュのキーを作るためにもう一度ファイルを読んでいたので、古い内容の module が新しい内容のキーで保存されていました。エディターが続けて 2 回保存すると、開発サーバーは、再起動しても、次にファイルが変わるまで 1 回目の保存の内容を表示し続けました。キーは parse した内容から作るようになり、そのあとで lowering が読むファイル (埋め込むファイルと source map の元のファイル) がキーのときと同じ場合にだけ、module を保存します。
+- 別の関数型への変換を通して呼ぶ関数リテラル (`handler(func(n int) string { ... })(1)`) と、直接 range する関数リテラル (`for x := range func(yield func(int) bool) { ... }`) をビルドできるようになりました。goesm が生成するアロー関数を括弧で囲んでいなかったため、esbuild がその module を拒否していました。
 - `type anything interface{}` のような名前付きの空インターフェース型への `json.Unmarshal` は、Go と同じく `map[string]interface{}` と `[]interface{}` の値を入れます。これまでランタイムの復号器は、名前付きの型のマップとスライスを作っていました。
+- ポインタのスライス、配列、map の要素で `&T` を省いた composite literal (`[]*T{{f: g}}`) が関数型の field に格納する値も、その field の値として数えます。goesm はこの格納を見落としていました。そのため `g` が block しても field を通した呼び出しは同期のままで、`g` が返した Promise をそのまま使っていました (`testdata/programs/asyncprecise`)。
+- テンプレートやリフレクションが呼ぶ method の結果としてだけ現れる型も、`String` と `Error` の method を保つようになりました。これまで `{{.At.Month}}` は `January` ではなく `1` を出力していました (`testdata/programs/templatemethods`)。
 - 各 package が別の module になる場合 (`goesm build -split`、`goesm emit-ts`、その module を読み込む開発サーバー) も、package を 1 つずつ初期化するようになりました。初期化がブロックする package は module の top level で await し、JavaScript はその間にそれを import しない module の評価を進めていました。そのため、最初の package が待っている間に別の package の初期化が実行され、作りかけの状態を読むことがありました。最初の package が保持する mutex を見つけることもありました。Go では package の初期化中にほかの処理は動かないため、goesm はその mutex を待たないものに lower しています ("goesm did not lower this Lock to one that waits")。各 module は、評価の順でそれより前にある、初期化がブロックし得る最後の package も import するようになりました (`testdata/programs/splitinit`)。
 - `sync.Once.Do` が、最初の呼び出しの関数が別の goroutine でブロックしているのを見つけた場合、自分の関数がブロックし得るときは、Go と同じくその関数が戻るのを待つようになりました。これまでは panic していました。このような呼び出しはもともと async なので、goesm はこれを待つ版に lower します。そのため、ブロックしない関数を渡す `Do` は同期関数のままです。ただし、この `Do` が別の goroutine でブロックしている関数を見つけた場合は、これまでどおり panic します。`OnceFunc`、`OnceValue`、`OnceValues` も同じく待ちます。関数が panic した場合、待っている `Do` の呼び出しは戻ります (`testdata/programs/oncewait`)。
 - ブロックすることがある `json.Marshal` の呼び出し (待つ `MarshalJSON` を持つ値に対するもの) の `[]byte` は、関数が `string(b)` と `len(b)` にしか使わないときも、返されたスライスとして保持するようになりました。goesm はこのような局所変数に高速なエンコーダーの文字列を割り当てていましたが、このエンコーダーはブロックしない呼び出しだけを lower します。そのため `string(b)` が文字列ではなくスライスのオブジェクトになり、`len` は undefined になっていました (`testdata/programs/jsonmarshalwait`)。
@@ -66,6 +86,8 @@ v0.0.1-beta.9 以降に `main` に入った変更です。差分は [v0.0.1-beta
   - core type が配列である型パラメータの値 (`crypto/internal/fips140/mlkem` の `func polyAdd[T ~[n]fieldElement](a, b T)`) への添字アクセスが lowering に失敗し ("interface conversion: types.Type is *types.Interface, not *types.Array")、その関数は呼ぶと panic する stub になっていました。
   - 本体のない関数に引数 1 つの `//go:linkname` がある場合も、引数 2 つの場合と同じく、別のパッケージがそのシンボルに push した関数を呼ぶようになりました。`hmac.New` と `hkdf.Key` が呼ぶ `crypto/internal/fips140hash.Unwrap` は、`crypto/sha3` の hash で panic していました。
   - `chacha20poly1305` (`crypto/hpke` の ChaCha20-Poly1305、`crypto/tls`) が "invalid buffer overlap of output and input" で panic していました。vendor 版の `alias.AnyOverlap` が `reflect.Value.Pointer` のアドレスを比較するため、あらゆる slice の組が重なっていると判定されていました。`crypto/internal/fips140/alias` と同じく、backing array と offset を比較します。
+- 使われないパッケージ変数の初期化子が、ポインタを含まない変数をそのアドレスを通じて変えるとき (`add` が `*p` に書き込む `var _ = add(&total)`)、または配列をその slice を通じて変えるとき、初期化子を省かなくなりました。
+- 初期化式が待つ関数リテラルを渡す package 変数は、同じファイルのすぐ前の宣言がどこからも呼ばれない関数であっても、初期化を終えてからプログラムが先へ進むようになりました。これまでの goesm はそのリテラルを、実行されない前の関数の一部とみなし、await していませんでした (`testdata/programs/asyncflows/atinit`)。
 
 ### JS calling ABI
 
@@ -73,7 +95,7 @@ v0.0.1-beta.9 以降に `main` に入った変更です。差分は [v0.0.1-beta
 
 ### ツール
 
-- `goesm emit-ts -blocking` は、ビルドした各パッケージのモジュールの隣に `<package>.blocking.json` を書き出します。そのパッケージでブロックする関数と関数リテラルを、待つ操作までの呼び出しの連なりとともに並べます。連なりはインターフェースのメソッド、関数値、関数の引数の呼び出しもたどり、そうした呼び出しが届きうるもののうちブロックするメソッドか関数を挙げます ([docs/js-exports.ja.md](docs/js-exports.ja.md#ブロックする関数))。
+- `goesm emit-ts -blocking` は、ビルドした各パッケージのモジュールの隣に `<package>.blocking.json` を書き出します。そのパッケージでブロックする関数と関数リテラルを、待つ操作までの最短の呼び出しの連なりとともに並べます。連なりはインターフェースのメソッド、関数値、関数の引数の呼び出しもたどり、そうした呼び出しが届きうるもののうちブロックするメソッドか関数を挙げます。待つ `Lock` からは、ミューテックスを保持している間にブロックするものへ進みます ([docs/js-exports.ja.md](docs/js-exports.ja.md#ブロックする関数))。
 - `goesm emit-ts` が出力する TS→Go の source map (inline のものと `<module>.ts.map`) は、`.go` ファイルを絶対パスではなく module のディレクトリからの相対パスで示すようになりました。木を移動しても公開しても map が使えます。
 
 ## v0.0.1-beta.9
