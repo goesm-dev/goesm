@@ -203,6 +203,12 @@ func showAll[T any](v ...T)    { fmt.Println(v) }
 func outer[T any](v T)         { showAll(held[T]{v}) }
 func call[T fmt.Stringer](v T) { fmt.Println("called " + v.String()) }
 
+// The compiler gets to one caller of between before its body, and to the
+// other after it.
+func before()            { between(held[genBefore]{1}) }
+func between[T any](v T) { fmt.Println(v) }
+func after()             { between(held[genAfter]{1}) }
+
 func local[T any](v T) {
 	type pair struct{ A, B held[T] }
 	fmt.Println(pair{held[T]{v}, held[T]{v}})
@@ -241,6 +247,14 @@ func (genSlice) String() string { return "genSlice" }
 type genNested int
 
 func (genNested) String() string { return "genNested" }
+
+type genBefore int
+
+func (genBefore) String() string { return "genBefore" }
+
+type genAfter int
+
+func (genAfter) String() string { return "genAfter" }
 
 type genCall int
 
@@ -311,10 +325,11 @@ type genTypeFor int
 func (genTypeFor) String() string { return "genTypeFor" }
 
 func generics() {
-	show(1)
 	show(held[genFunc]{1})
 	showAll(held[genSlice]{1}, held[genSlice]{2})
 	outer(genNested(1))
+	before()
+	after()
 	call(genCall(1))
 	local(genLocal(1))
 	{
@@ -429,7 +444,6 @@ func typeNames() {
 	fmt.Println(fmt.Sprintf("%T%%", 1, held[typeExtra]{1}))
 	fmt.Printf("%*T %v\n", 40, 1, held[typeWidth]{1})
 	fmt.Printf("%T %s\n", held[typeOnly]{1}, reflect.TypeOf(result(held[typeOnly]{1})).String())
-	show(1) // before generics is compiled, or after
 }
 
 func main() {
