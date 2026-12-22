@@ -716,6 +716,7 @@ func (pe *pkgEmitter) emitVars(files []*ast.File) {
 			pure[v] = true
 		}
 	}
+	jsVars := pe.varJSImports(files)
 	for _, name := range scope.Names() {
 		v, ok := scope.Lookup(name).(*types.Var)
 		if !ok {
@@ -725,7 +726,7 @@ func (pe *pkgEmitter) emitVars(files []*ast.File) {
 		if v.Exported() {
 			pe.export(local, name)
 		}
-		if pure[v] {
+		if pure[v] || jsVars[v] != nil {
 			continue
 		}
 		init := pe.zeroOf(v.Type(), tpScope{})
@@ -748,7 +749,7 @@ func (pe *pkgEmitter) emitVars(files []*ast.File) {
 			}
 		}
 	}
-	pe.emitJSImportVars(files, fe)
+	pe.emitJSImportVars(jsVars, fe)
 	for _, in := range pe.info.InitOrder {
 		mark := pe.tab.mark(in.Rhs.Pos())
 		if len(in.Lhs) == 1 {

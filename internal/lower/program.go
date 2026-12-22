@@ -698,15 +698,19 @@ func (p *Program) refineBlocking() {
 	// Package initializers that call functions only the first analysis
 	// found blocking may turn out to have no effect (effects.go), which
 	// shrinks what is reachable: the analyses are redone until the
-	// initializers without effects stay the same, at most three times.
-	// Each round finds a subset of the previous round's blocking functions,
-	// so the initializers found without effects by the round before, which
-	// reach used, still have none.
-	async, asyncA := p.async, p.asyncA
+	// initializers without effects stay the same, at most ten times. Code
+	// that is no longer reachable keeps what the round before found, so that
+	// each round finds a subset of the previous round's blocking functions,
+	// and the initializers found without effects by the round before, which
+	// reach used, still have none: with what the first analysis found, an
+	// initializer had effects again as soon as nothing else called the
+	// functions it calls, and every other round kept it (log's std, whose
+	// New locks a mutex that writing holds).
 	for round := 0; ; round++ {
 		if round > 0 {
 			p.reach()
 		}
+		async, asyncA := p.async, p.asyncA
 		p.async, p.asyncA = map[any]bool{}, map[*types.Func]bool{}
 		for k, v := range async {
 			if fn, ok := k.(*types.Func); ok && p.leftOutFuncs[fn] {
@@ -728,7 +732,7 @@ func (p *Program) refineBlocking() {
 			p.propagateBlocking()
 		}
 		p.findClones()
-		if round == 2 {
+		if round == 9 {
 			break
 		}
 		lazyVars, lazyInits := p.lazyVars, p.lazyInits

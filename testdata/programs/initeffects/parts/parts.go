@@ -1,0 +1,179 @@
+// Package parts has variables nothing uses, whose initializers change the
+// exported variables: through function values they pass to other functions,
+// through memory that a copy shares, and through methods that fmt calls.
+package parts
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"iter"
+	"log"
+	"maps"
+	"slices"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+)
+
+type item struct {
+	name string
+	n    int
+	next *item
+}
+
+var (
+	Trace   []string
+	Numbers = []int{5, 3, 9, 1}
+	Spare   = make([]int, 0, 4)
+	Table   = map[string]int{"a": 1}
+	Counter int
+	Once    int
+	Log     bytes.Buffer
+	Zone    = new(time.Location)
+
+	items = []*item{{name: "x"}, {name: "y"}, {name: "z"}}
+	byKey = map[string]*item{"x": items[0], "z": items[2]}
+	once  sync.Once
+)
+
+// Items formats what the initializers did to items.
+func Items() string {
+	var b strings.Builder
+	for _, it := range items {
+		fmt.Fprintf(&b, "%s=%d ", it.name, it.n)
+	}
+	return b.String()
+}
+
+func note(s string) bool {
+	Trace = append(Trace, s)
+	return true
+}
+
+// Function values that are called by what they are passed to.
+
+func call(f func()) bool                    { f(); return true }
+func callLater(f func()) bool               { return call(f) }
+func with(f func(*item), it *item) bool     { f(it); return true }
+func pass(f func(func()), g func()) bool    { f(g); return true }
+func each(f func(*item), its ...*item) bool { return eachOf(f, its) }
+func eachOf(f func(*item), its []*item) bool {
+	for _, it := range its {
+		f(it)
+	}
+	return true
+}
+func pick(b bool, f, g func()) bool {
+	if b {
+		f = g
+	}
+	f()
+	return true
+}
+func bump(it *item)   { it.n++ }
+func named()          { note("named") }
+func (it *item) hit() { it.n += 10 }
+
+var _u1 = call(func() { note("literal") })
+var _u2 = callLater(named)
+var _u3 = with(bump, items[0])
+var _u4 = with(func(it *item) { it.next = &item{name: "n"}; it.n += 2 }, items[1])
+var _u5 = pass(func(g func()) { g() }, func() { note("passed on") })
+var _u6 = each(bump, items[1], items[2])
+var _u7 = pick(true, func() {}, func() { note("reassigned parameter") })
+var _u8 = call(items[2].hit)
+var _u9 = func() bool {
+	n := 0
+	call(func() { n++ })
+	if n == 1 {
+		Counter++
+	}
+	return true
+}()
+var _u10 = call((func())(named))
+var _u11 = call(func() { call(func() { call(func() { note("nested") }) }) })
+var _u12 = call(func() { defer note("deferred") })
+
+// Iterators.
+
+func seq(its []*item) iter.Seq[*item] {
+	return func(yield func(*item) bool) {
+		note("sequence starts")
+		for _, it := range its {
+			if !yield(it) {
+				return
+			}
+		}
+	}
+}
+func drain(s iter.Seq[*item]) int {
+	n := 0
+	for it := range s {
+		it.n += 100
+		n++
+	}
+	return n
+}
+
+var _u13 = drain(seq(items[:1]))
+var _u14 = slices.Collect(seq(items[1:2]))
+var _u15 = drain(slices.Values(items[2:]))
+var _u16 = slices.IndexFunc(items, func(it *item) bool { it.n++; return false })
+
+// Memory shared with a copy, a slice's spare capacity, and elements sorted
+// in place.
+
+var _u17 = func() bool {
+	c := slices.Clone(items)
+	c[0].n += 1000
+	d := slices.Concat(items[1:2], items[2:])
+	d[0].n += 1000
+	m := maps.Clone(byKey)
+	m["z"].n += 1000
+	e := slices.Collect(maps.Values(byKey))
+	for _, it := range e {
+		it.n += 1000
+	}
+	return true
+}()
+var _u18 = func() bool { slices.Sort(Numbers); return true }()
+var _u19 = append(Spare, 7, 8)
+var _u20 = append(Spare[:2:3], 9)
+var _u21 = func() bool { s := Numbers[1:]; sort.Slice(s, func(i, j int) bool { return s[i] > s[j] }); return true }()
+var _u22 = func() bool {
+	put := func(k string, v int) { Table[k] = v }
+	for i, k := range []string{"b", "c"} {
+		put(k, i)
+	}
+	return true
+}()
+var _u23 = strings.Map(func(r rune) rune { Counter += 10; return r }, "ab")
+var _u24 = strings.FieldsFunc("a b", func(r rune) bool { Counter += 100; return r == ' ' })
+
+// Methods that fmt calls, and errors that wrap others.
+
+type loud string
+
+func (l loud) String() string { note("String of " + string(l)); return string(l) }
+
+type loudError struct{}
+
+func (loudError) Error() string { note("Error"); return "loud" }
+
+var errPlain = errors.New("plain")
+var errLoud error = loudError{}
+var errNow = errPlain
+
+var _u25 = fmt.Sprintf("%v", loud("a"))
+var _u26 = fmt.Errorf("wrapped: %w", errLoud)
+var _u27 = fmt.Sprint(errNow, 1)
+var _u28 = func() bool { errNow = errLoud; return fmt.Errorf("again: %w", errNow) != nil }()
+
+// Loggers and once.
+
+var _u29 = func() bool { l := log.New(&Log, "log: ", 0); l.Print("written"); return true }()
+var _u30 = func() bool { once.Do(func() { Once++ }); once.Do(func() { Once++ }); return true }()
+var _u31 = func() bool { *Zone = *time.FixedZone("Test", 3600); return true }()
+var _u32 = func() bool { time.Local = time.FixedZone("Here", 7200); return true }()

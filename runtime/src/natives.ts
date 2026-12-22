@@ -2142,6 +2142,12 @@ export function native$crypto$internal$fips140$fatal(msg: string): never {
   writeStd(2, "fatal error: " + msg + "\n");
   return exitProcess(2);
 }
+// The last fips140 setting of GODEBUG counts, as in internal/godebug.
+export function native$crypto$internal$fips140$check$requested(): boolean {
+  const s = "," + (gproc?.env?.GODEBUG ?? "");
+  const i = s.lastIndexOf(",fips140=");
+  return i >= 0 && !/^(off)?([,#]|$)/.test(s.slice(i + 9));
+}
 export function native$crypto$internal$fips140$alias$AnyOverlap(x: Slice<number> | null, y: Slice<number> | null): boolean {
   return x !== null && y !== null && x.$length > 0 && y.$length > 0 && x.$array === y.$array &&
     x.$offset < y.$offset + y.$length && y.$offset < x.$offset + x.$length;
