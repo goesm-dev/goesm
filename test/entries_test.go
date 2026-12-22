@@ -1,11 +1,17 @@
 package test
 
 import (
+	"encoding/json"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/evanw/esbuild/pkg/api"
+
 	"github.com/goesm-dev/goesm/internal/build"
+	"github.com/goesm-dev/goesm/internal/lower"
+	"github.com/goesm-dev/goesm/internal/parts"
 )
 
 // One program can start from several packages, as the components of an app
@@ -24,6 +30,17 @@ func TestSeveralEntries(t *testing.T) {
 	mod := func(p string) string {
 		return filepath.ToSlash(filepath.Join(out, "example.com", "sem", "entries", p+".js"))
 	}
+	useEntries(t, mod("a"), mod("b"))
+
+	// A bundle has one entry.
+	if _, err := build.Build(build.Options{Dir: dir, Patterns: []string{"./entries/a", "./entries/b"}, OutDir: t.TempDir()}); err == nil || !strings.Contains(err.Error(), "one package") {
+		t.Errorf("bundle of two entries: got %v", err)
+	}
+}
+
+// useEntries runs a script that uses the modules of both entries.
+func useEntries(t *testing.T, a, b string) {
+	t.Helper()
 	script := `
 const a = await import(process.argv[1]);
 const b = await import(process.argv[2]);
@@ -31,13 +48,104 @@ const box = a.Lookup();
 box.Set(7);
 console.log([a.Add(2), a.Add(3), b.Count(), await b.Wait(), box.Get(), b.AddTwice([1, 1]), b.Doubled(), b.Age(), a.Counter$Label(a.NewCounter(), "あ")[0], a.NewCounter().Label("m")[0], b.Labelled(), await a.Relay(), b.Summed(), b.Key(a.NewCounter().Copy())].join(","));
 `
-	got := strings.TrimSpace(string(runNode(t, "--input-type=module", "-e", script, mod("a"), mod("b"))))
+	got := strings.TrimSpace(string(runNode(t, "--input-type=module", "-e", script, a, b)))
 	if want := "2,5,5,5,7,72,6,16,あ4,m4,b1,5,6,4"; got != want {
 		t.Errorf("got %s, want %s", got, want)
 	}
+}
 
-	// A bundle has one entry.
-	if _, err := build.Build(build.Options{Dir: dir, Patterns: []string{"./entries/a", "./entries/b"}, OutDir: t.TempDir()}); err == nil || !strings.Contains(err.Error(), "one package") {
-		t.Errorf("bundle of two entries: got %v", err)
+// TestEntriesInParts divides the modules of the same program between its
+// entries (goesm emit-ts -parts) and lets esbuild split them into chunks.
+// The program does the same, and an entry does not load what only the other
+// one uses, also of a package that both import.
+func TestEntriesInParts(t *testing.T) {
+	requireNode(t)
+	l, err := build.Lower(testdata("semantics"), []string{"./entries/a", "./entries/b"})
+	if err != nil {
+		t.Fatal(err)
 	}
+	mods, err := parts.Split(l.Mods, l.Entries)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := t.TempDir()
+	if err := build.WriteTS(out, mods); err != nil {
+		t.Fatal(err)
+	}
+	var points []string
+	for _, e := range l.Entries {
+		points = append(points, filepath.Join(out, filepath.FromSlash(lower.ModuleFile(e))))
+	}
+	dist := filepath.Join(out, "dist")
+	res := api.Build(api.BuildOptions{
+		EntryPoints: points,
+		Outdir:      dist,
+		Bundle:      true,
+		Splitting:   true,
+		Write:       true,
+		Metafile:    true,
+		Format:      api.FormatESModule,
+		LogLevel:    api.LogLevelSilent,
+	})
+	for _, e := range res.Errors {
+		t.Errorf("esbuild: %s", e.Text)
+	}
+	if t.Failed() {
+		t.FailNow()
+	}
+	a, b := filepath.ToSlash(filepath.Join(dist, "a.js")), filepath.ToSlash(filepath.Join(dist, "b.js"))
+	useEntries(t, a, b)
+	const ofA, ofB = "what entry a alone uses", "what entry b alone uses"
+	if js := loaded(t, res.Metafile, a); !strings.Contains(js, ofA) || strings.Contains(js, ofB) {
+		t.Errorf("entry a loads its own part of package shared: %v, entry b's: %v", strings.Contains(js, ofA), strings.Contains(js, ofB))
+	}
+	if js := loaded(t, res.Metafile, b); !strings.Contains(js, ofB) || strings.Contains(js, ofA) {
+		t.Errorf("entry b loads its own part of package shared: %v, entry a's: %v", strings.Contains(js, ofB), strings.Contains(js, ofA))
+	}
+}
+
+// loaded returns the code that loading file, an output of the esbuild build
+// of metafile, loads: its own and that of the files it imports.
+func loaded(t *testing.T, metafile, file string) string {
+	t.Helper()
+	var meta struct {
+		Outputs map[string]struct {
+			Imports []struct{ Path, Kind string }
+		}
+	}
+	if err := json.Unmarshal([]byte(metafile), &meta); err != nil {
+		t.Fatal(err)
+	}
+	wd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	imports := map[string][]string{}
+	for path, o := range meta.Outputs {
+		abs := filepath.Join(wd, filepath.FromSlash(path))
+		for _, im := range o.Imports {
+			if im.Kind == "import-statement" {
+				imports[abs] = append(imports[abs], filepath.Join(wd, filepath.FromSlash(im.Path)))
+			}
+		}
+	}
+	seen := map[string]bool{}
+	var js strings.Builder
+	var load func(path string)
+	load = func(path string) {
+		if seen[path] {
+			return
+		}
+		seen[path] = true
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		js.Write(data)
+		for _, im := range imports[path] {
+			load(im)
+		}
+	}
+	load(filepath.FromSlash(file))
+	return js.String()
 }

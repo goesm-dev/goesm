@@ -395,6 +395,9 @@ func (m *module) scanUses(s *stmt) {
 		if m.names[n] == nil && !m.locals[n] {
 			continue
 		}
+		if n == "as" && (m.toks[i-1].kind != punct && !beforeRegexp[prev] || prev == ")" || prev == "]" || prev == "}" || prev == "!") {
+			continue // x as T, not package errors' as
+		}
 		if next == ":" && (prev == "{" || prev == ",") {
 			continue // the key of an object literal, a field of a type
 		}

@@ -59,9 +59,12 @@ func TestPrograms(t *testing.T) {
 				}
 				compare(t, rt, runProgram(t, rt, bundle), want)
 			}
-			// The same with the modules divided between several entries.
-			_, bundle = buildParts(t, dir, "./"+name)
-			compare(t, "node, in parts", runProgram(t, "node", bundle), want)
+			// A program with a parts file, or any with GOESM_TEST_PARTS set,
+			// also runs with its modules divided between several entries.
+			if _, err := os.Stat(filepath.Join(dir, name, "parts")); err == nil || os.Getenv("GOESM_TEST_PARTS") != "" {
+				_, bundle := buildParts(t, dir, "./"+name)
+				compare(t, "node, in parts", runProgram(t, "node", bundle), want)
+			}
 		})
 	}
 }

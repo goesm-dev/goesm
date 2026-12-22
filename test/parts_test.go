@@ -53,4 +53,3 @@ func buildParts(t *testing.T, dir, pattern string) (module, bundle string) {
 	}
 	return module, bundle
 }
-

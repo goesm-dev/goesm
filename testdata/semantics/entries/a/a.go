@@ -59,3 +59,5 @@ func Relay() int {
 	})
 	return s
 }
+
+func Alone() string { return shared.ForA() }

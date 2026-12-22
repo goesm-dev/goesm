@@ -2,13 +2,18 @@ package parts
 
 import (
 	"flag"
+	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
+	"unicode"
+	"unicode/utf16"
 
 	"golang.org/x/tools/txtar"
 
+	"github.com/goesm-dev/goesm/internal/build"
 	"github.com/goesm-dev/goesm/internal/lower"
 	"github.com/goesm-dev/goesm/internal/sourcemap"
 )
@@ -230,6 +235,31 @@ func TestAssignments(t *testing.T) {
 	}
 }
 
+// TestUses checks which names a statement mentions.
+func TestUses(t *testing.T) {
+	const decls = "import { x as $js1 } from \"x.js\";\nfunction a(): void {}\nfunction as(): void {}\nclass b {}\n"
+	for _, c := range []struct{ stmt, want string }{
+		{"const g = a;", "a"},
+		{"const g: b | null = null;", "b"},
+		{"function g(): void { a(); new b(); }", "a b"},
+		{"function g(): void { this.a(); x?.b; }", ""},
+		{"const g = { a: 1, b: a };", "a"},
+		{"class g { a(): void {} static b = 1; c(): void { $js1(); } }", "$js1"},
+		{"const g = (c as any) as string;", ""},
+		{"function g(c: any): any { return as(c!as any, [c]as any); }", "as"},
+		{"function g(): any { return as; }", "as"},
+		{"const g = `${a}`;", "a"},
+		{"const g = 4 / a / 2;", "a"},
+		{"const g = 1; // a", ""},
+	} {
+		p := link(t, map[string]string{"p": decls + c.stmt + "\n"})
+		stmts := p.order[0].stmts
+		if got := strings.Join(stmts[len(stmts)-1].uses, " "); got != c.want {
+			t.Errorf("%s mentions %q, want %q", c.stmt, got, c.want)
+		}
+	}
+}
+
 // TestParseErrors checks that a text the lowering does not write is an
 // error rather than a wrong division.
 func TestParseErrors(t *testing.T) {
@@ -244,5 +274,82 @@ func TestParseErrors(t *testing.T) {
 		if _, err := parse(&lower.Module{TS: c.ts}); err == nil || err.Error() != c.want {
 			t.Errorf("%q: got %v, want %s", c.ts, err, c.want)
 		}
+	}
+}
+
+// TestPositions checks that each piece of code of the parts maps to the
+// source position it had in the module of its package.
+func TestPositions(t *testing.T) {
+	l, err := build.Lower(filepath.Join("..", "..", "testdata", "semantics"), []string{"./stdlibuse"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mods, err := split(l.Mods, l.Entries, func(p *program) {
+		var all, some []*stmt
+		for _, m := range p.order {
+			for i, s := range m.stmts {
+				all = append(all, s)
+				if i%7 == 0 {
+					some = append(some, s)
+				}
+			}
+		}
+		p.markFrom(nil, all) // no statement is left out
+		p.markFrom(nil, some)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(mods) < len(l.Mods)*3/2 {
+		t.Errorf("%d modules, only %d parts", len(l.Mods), len(mods))
+	}
+	want, got := map[string]int{}, map[string]int{}
+	for _, m := range l.Mods {
+		addPositions(t, want, m.Path, m)
+	}
+	for _, m := range mods {
+		path, _, _ := strings.Cut(m.Path, "$")
+		addPositions(t, got, path, m)
+	}
+	if len(want) == 0 {
+		t.Error("no positions")
+	}
+	for pos, n := range want {
+		if got[pos] != n {
+			t.Errorf("%s: %d times, want %d", pos, got[pos], n)
+		}
+		delete(got, pos)
+	}
+	for pos := range got {
+		t.Errorf("%s is only in a part", pos)
+	}
+}
+
+// alias is the end of a name for the import of a part of another package.
+var alias = regexp.MustCompile(`(\$[0-9]+)?\$*$`)
+
+// addPositions counts the positions of m by what is there, the word and the
+// source position it maps to.
+func addPositions(t *testing.T, counts map[string]int, path string, m *lower.Module) {
+	t.Helper()
+	sm, err := sourcemap.Parse(m.Map)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(m.TS, "\n")
+	for _, x := range sm.Mappings {
+		word := []rune(string(utf16.Decode(utf16.Encode([]rune(lines[x.GenLine]))[x.GenCol:])))
+		n := 0
+		for n < len(word) && (word[n] == '_' || word[n] == '$' || unicode.IsLetter(word[n]) || unicode.IsDigit(word[n])) {
+			n++
+		}
+		text := string(word[:n])
+		if n == 0 {
+			text = string(word[:1])
+		} else if n < len(word) && word[n] == '.' {
+			text = alias.ReplaceAllString(text, "")
+		}
+		name, _ := sm.Source(x.Source)
+		counts[fmt.Sprintf("%s: %s at %s:%d:%d", path, text, name, x.SrcLine+1, x.SrcCol+1)]++
 	}
 }
