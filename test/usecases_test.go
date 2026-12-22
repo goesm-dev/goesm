@@ -439,10 +439,11 @@ console.log(out.join("\n"));
 // reflection could then call, with the tables of internationalized domain
 // names, 1.72 MB with the methods of math/big and encoding/asn1 (see
 // TestBundleSize's httpget), and 1.60 MB with package unicode's tables of
-// letters, marks, numbers, punctuation, symbols and cases.
+// letters, marks, numbers, punctuation, symbols and cases, and 1.56 MB with
+// GODEBUG's bisect matcher and os.File.
 func TestUseCaseWebClient(t *testing.T) {
 	requireNode(t)
-	const max = 1_620_000
+	const max = 1_550_000
 	res, err := build.Build(build.Options{Dir: testdata("usecases"), Patterns: []string{"./webclient"}, OutDir: t.TempDir(), Minify: true})
 	if err != nil {
 		t.Fatal(err)

@@ -2308,6 +2308,11 @@ export function native$fmt$writeStd(fd: number, s: string): string {
   }
 }
 
+// The standard logger's output (patch log/log.go), without os.File.
+export function native$log$writeStderr(b: Slice<number> | null): string {
+  return native$fmt$writeStd(2, bytesToString(b));
+}
+
 // ---- internal/godebug and runtime/debug ----
 
 // GODEBUG settings come from the host's environment at start-up, and goesm has

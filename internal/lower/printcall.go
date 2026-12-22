@@ -108,7 +108,7 @@ func (fe *funcEmitter) printCall(e *ast.CallExpr) (string, bool) {
 		if fd, ok = stdFiles[v.Name()]; !ok {
 			return "", false
 		}
-		name, args = name[1:], args[1:]
+		name, args = "P"+name[2:], args[1:] // Fprintf formats as Printf does
 		if !fe.pe.prog.StdFixed(v.Name()) {
 			return "", false
 		}
