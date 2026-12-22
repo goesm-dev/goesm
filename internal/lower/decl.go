@@ -629,12 +629,13 @@ func (pe *pkgEmitter) emitFuncBody(w *writer, file *ast.File, fd *ast.FuncDecl, 
 	pe.scalar = pe.scalarRangeVars(fd.Body)
 	pe.moved = pe.movedVars(fd)
 	pe.split = split64Vars(pe.info, fd.Body, pe.prog.boxed)
+	pe.int32s = int32Vars(pe.info, fd, pe.prog.boxed)
 	pe.strBytes, pe.strMarshal = stringBytesVars(pe.info, fd.Body, pe.prog.boxed, fe.callBlocks)
 	pe.freshIfaces = freshIfaceVars(pe.info, fd.Body)
 	pe.owned = pe.findOwnedSlices(fd)
 	fe.funcBody(fd.Recv, fd.Type, fd.Body, sig)
 	pe.byteBools, pe.byteBoolMakes, pe.inBounds, pe.hdrLoops, pe.split, pe.scalar = nil, nil, nil, nil, nil, nil
-	pe.owned, pe.moved = nil, nil
+	pe.owned, pe.moved, pe.int32s = nil, nil, nil
 	pe.strBytes, pe.strMarshal, pe.freshIfaces = nil, nil, nil
 	w.indent--
 	w.ln("}")
