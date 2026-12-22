@@ -191,6 +191,9 @@ type Program struct {
 	// values (ifaceImpls), the only ones an interface call can reach
 	// (reach.go).
 	storedMethods map[*types.Func]bool
+	// reflectedMethods are those of the types whose values reflection may
+	// get in reachable code (storedflow.go).
+	reflectedMethods map[*types.Func]bool
 	// liveReflects are the uses of reflection of reachable code (reach.go):
 	// the methods it may call are those it looks up, any exported one, or
 	// those of the names it passes to MethodByName if they are known at

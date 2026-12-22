@@ -287,6 +287,9 @@ test("JS calling ABI: values Go gave JavaScript come back", async () => {
   assert.equal(await m.NewHandle().Run(m.NewSlowHandle("お")), "お!");
   m.Holder.Set(m.NewDoer("か"));
   assert.equal(await m.Holder.Do(), "か!");
+  // To an any that Go prints with the methods of the fields it finds.
+  assert.equal(m.Show(m.NewShown()), "&{shown}");
+  assert.equal(m.Show(m.NewKeeper()), "&{kept}");
 });
 
 test("JS calling ABI: handles of other packages' types have their methods", async () => {

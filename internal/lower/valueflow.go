@@ -531,6 +531,8 @@ type entryABI struct {
 	// which may be functions of any type.
 	gives    []types.Type
 	givesAny bool
+	// ifaces are the interface types whose values cross.
+	ifaces []types.Type
 }
 
 // findABI sets p.abi.
@@ -605,6 +607,7 @@ func (p *Program) findABI() {
 		case *types.Interface:
 			takesIface = takesIface || in && !isErrorType(t)
 			abi.givesAny = abi.givesAny || !in && u.NumMethods() == 0
+			abi.ifaces = append(abi.ifaces, t)
 		}
 	}
 	for _, pkg := range p.Pkgs {
