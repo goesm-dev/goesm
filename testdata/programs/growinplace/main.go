@@ -201,6 +201,16 @@ func arrays() {
 	}
 	el := &(*[1]int)(n)[0]
 	fmt.Println(unsafe.Slice(el, 7))
+	n = append(n[:3:3], 9)
+	el = reflect.ValueOf(n).Index(0).Addr().Interface().(*int)
+	fmt.Println(unsafe.Slice(el, 6))
+	n = append(n[:3:3], 9)
+	scan(reflect.ValueOf(&n).Elem().Index(1).Addr().Interface())
+	m := make([]int, 0, 1)
+	for i := range 3 {
+		m = append(m, i)
+	}
+	scan(&m[0])
 
 	z := unsafe.Slice(unsafe.SliceData(pts), 6)
 	z[5].x = 3
@@ -248,6 +258,9 @@ func library() {
 	clear(s[:2])
 	fmt.Printf("%q\n", s)
 }
+
+// scan prints the element p points to and the two after it.
+func scan(p any) { fmt.Println(unsafe.Slice(p.(*int), 3)) }
 
 // posts appends in the post statement of a loop, where the append is an
 // expression.

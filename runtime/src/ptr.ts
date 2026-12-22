@@ -155,7 +155,7 @@ export function arrayElemRef(a: any[], i: number): any {
 export function sliceElemRef(s: Slice<any> | null, i: number): any {
   const n = s === null ? 0 : s.$length;
   if (i < 0 || i >= n) indexError(i, n);
-  return arrayElemRef(s!.$array, s!.$offset + i);
+  return arrayElemRef(made(s!), s!.$offset + i);
 }
 
 export function canonical(p: any): any {
