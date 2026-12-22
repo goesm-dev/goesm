@@ -447,8 +447,8 @@ function goResult(t: Type, r: any, ex: boolean, convert?: Convert): any {
 // copies reports whether a value of type t crosses to JavaScript for
 // goToJSAgain to take what was made of the value before: as copies only,
 // without handles, functions and js.Values. The dynamic type of an interface
-// value in it is not known, and an embedded struct and the keys of a Map are
-// not compared.
+// value in it is not known, and it does not compare embedded structs, fields
+// that share a name and the keys of a Map.
 export function copies(t: Type): boolean {
   let r = copyTypes.get(t);
   if (r === undefined) copyTypes.set(t, r = copiesIn(t, new Set()));
@@ -465,7 +465,7 @@ function copiesIn(t: Type, seen: Set<Type>): boolean {
       return t.key!.kind === Kind.String && copiesIn(t.elem!, seen);
     case Kind.Struct: {
       const fs = jsFields(t);
-      return fs.as === "Time" || fs.as === "" && fs.every((f) => !f.flatten && f.name !== "__proto__" && copiesIn(f.type, seen));
+      return fs.as === "Time" || fs.as === "" && fs.direct.size === fs.length && fs.every((f) => f.name !== "__proto__" && copiesIn(f.type, seen));
     }
     case Kind.Pointer:
       return !isHandle(t) && copiesIn(t.elem!, seen);

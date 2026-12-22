@@ -467,6 +467,9 @@ test("JS calling ABI: converting again keeps what did not change", async () => {
   const [loop] = struct({ ID: tString });
   loop.fields.push({ ...loop.fields[0], name: "Next", prop: "Next", type: ptrTo(loop), tag: "" });
   assert.ok(abi.copies(loop));
+  const field = (name, type, embedded) => [name, type, embedded ? 1 : 0, embedded ? "" : `js:"x"`];
+  assert.equal(abi.copies(rt.structOf([field("A", list), field("B", mapOf(tString, tInt))], class {})), false);
+  assert.equal(abi.copies(rt.structOf([field("A", list), field("Item", item, true)], class {})), false);
   for (const t of [rt.interfaceOf([]), rt.funcOf([], [], false), rt.tComplex128, mapOf(tInt, tInt)]) {
     assert.equal(abi.copies(t), false, t.str);
     assert.equal(abi.copies(sliceOf(struct({ ID: tString, X: t })[0])), false, t.str);
