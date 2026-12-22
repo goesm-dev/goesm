@@ -1,7 +1,7 @@
 // Command goesm builds Go packages into ES modules.
 //
 //	goesm build [-o dist] [-split] [-minify] [-keep-ts dir] [-overlay file] [-toolexec cmd] [-v] ./main
-//	goesm emit-ts [-o dir] [-dts] [-blocking] [-overlay file] [-toolexec cmd] [-v] ./main
+//	goesm emit-ts [-o dir] [-dts] [-parts] [-blocking] [-overlay file] [-toolexec cmd] [-v] ./main
 //	goesm version
 //
 // Arguments are ordinary Go package patterns resolved by the go command.
@@ -18,13 +18,14 @@ import (
 
 	"github.com/goesm-dev/goesm/internal/build"
 	"github.com/goesm-dev/goesm/internal/lower"
+	"github.com/goesm-dev/goesm/internal/parts"
 	"github.com/goesm-dev/goesm/internal/toolexec"
 )
 
 func usage() {
 	fmt.Fprintln(os.Stderr, `usage:
   goesm build [-o dist] [-split] [-minify] [-keep-ts dir] [-overlay file] [-toolexec cmd] [-v] <package>...
-  goesm emit-ts [-o dir] [-dts] [-blocking] [-overlay file] [-toolexec cmd] [-v] <package>...
+  goesm emit-ts [-o dir] [-dts] [-parts] [-blocking] [-overlay file] [-toolexec cmd] [-v] <package>...
   goesm version`)
 	os.Exit(2)
 }
@@ -71,6 +72,7 @@ func main() {
 		tx := fs.String("toolexec", "", toolexecUsage)
 		verbose := fs.Bool("v", false, "list standard library functions that are not supported yet")
 		dts := fs.Bool("dts", false, "also write a declaration file (.d.ts) of each package's JS calling ABI")
+		split := fs.Bool("parts", false, "divide the modules of packages between the entries that use them, for the chunks of a bundler")
 		blocking := fs.Bool("blocking", false, "also write, for each package, the functions that block and why (.blocking.json)")
 		fs.Parse(os.Args[2:])
 		if fs.NArg() == 0 {
@@ -85,6 +87,11 @@ func main() {
 			fail(err)
 		}
 		warn(l.Warnings, *verbose)
+		if *split {
+			if l.Mods, err = parts.Split(l.Mods, l.Entries); err != nil {
+				fail(fmt.Errorf("internal error: dividing the modules: %v (this is a goesm bug, not an error in your Go code)", err))
+			}
+		}
 		if err := build.WriteTS(*out, l.Mods); err != nil {
 			fail(err)
 		}

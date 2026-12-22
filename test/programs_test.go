@@ -57,18 +57,26 @@ func TestPrograms(t *testing.T) {
 				if _, err := os.Stat(filepath.Join(dir, name, "node-only")); err == nil && rt != "node" {
 					continue
 				}
-				got := runProgram(t, rt, bundle)
-				if got.stdout != want.stdout {
-					t.Errorf("%s: stdout differs:\n--- goesm\n%s--- native Go\n%s", rt, got.stdout, want.stdout)
-				}
-				if got.stderr != want.stderr {
-					t.Errorf("%s: stderr differs:\n--- goesm\n%s--- native Go\n%s", rt, got.stderr, want.stderr)
-				}
-				if got.code != want.code {
-					t.Errorf("%s: exit status %d, native Go %d", rt, got.code, want.code)
-				}
+				compare(t, rt, runProgram(t, rt, bundle), want)
 			}
+			// The same with the modules divided between several entries.
+			_, bundle = buildParts(t, dir, "./"+name)
+			compare(t, "node, in parts", runProgram(t, "node", bundle), want)
 		})
+	}
+}
+
+// compare reports how the run of a program differs from native Go's.
+func compare(t *testing.T, how string, got, want programResult) {
+	t.Helper()
+	if got.stdout != want.stdout {
+		t.Errorf("%s: stdout differs:\n--- goesm\n%s--- native Go\n%s", how, got.stdout, want.stdout)
+	}
+	if got.stderr != want.stderr {
+		t.Errorf("%s: stderr differs:\n--- goesm\n%s--- native Go\n%s", how, got.stderr, want.stderr)
+	}
+	if got.code != want.code {
+		t.Errorf("%s: exit status %d, native Go %d", how, got.code, want.code)
 	}
 }
 
