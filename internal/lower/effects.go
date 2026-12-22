@@ -360,6 +360,7 @@ var effFree = map[string]bool{
 	"unicode/utf8.isASCII":     true,
 	"unicode.upperRune":        true,
 	"unicode.lowerRune":        true,
+	"unicode.runeClass":        true,
 	// strconv's and fmt's that format a number or search a string.
 	"internal/strconv.itoa":          true,
 	"internal/strconv.formatDecimal": true,
