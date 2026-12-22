@@ -30,6 +30,7 @@ import {
 } from "./index.ts";
 import type { S } from "./index.ts";
 import { fmtFixed, fmtShortest, formatFloat64, mayTie, parseFloat64, roundToEven, sprintf, tieScale } from "./fmt.ts";
+import { type HashState, hashConstantTimeSum, hashLoad, hashOnce, hashSave, hmacSum, md5, newHash, pbkdf2, sha1, sha224, sha256, sha384, sha512, sha512_224, sha512_256 } from "./hash.ts";
 import { jsonMarshal, jsonSyntax, jsonUnmarshal, registerJSONErrors, registerTypeOf } from "./json.ts";
 import { addEnumValue, addField, endPlan, newEnum, newPlan, protoMarshal, protoUnmarshal } from "./protojson.ts";
 
@@ -1203,6 +1204,57 @@ export function native$crypto$internal$fips140$bigmod$addMulVVW(z: S<number>, x:
   return mulAdd32(z!.$array, z!.$offset, n, x!.$array, x!.$offset, y, z!.$array, z!.$offset, 0);
 }
 
+// ---- crypto/md5, crypto/sha1, crypto/sha256, crypto/sha512 ----
+
+const hashWrite = (s: HashState, p: S<number>): void => s.write(p);
+const hashReset = (s: HashState): void => s.reset();
+const hashClone = (s: HashState): HashState => s.clone();
+const hashSum = (s: HashState, out: number[]): void => s.sum(out);
+
+export const native$crypto$md5$newState = (d: any): HashState => newHash(md5, d);
+export const native$crypto$sha1$newState = (d: any): HashState => newHash(sha1, d);
+export const native$crypto$internal$fips140$sha256$newState = (d: any, is224: boolean): HashState => newHash(is224 ? sha224 : sha256, d);
+export const native$crypto$internal$fips140$sha512$newState = (d: any, size: number): HashState =>
+  newHash(size === 64 ? sha512 : size === 48 ? sha384 : size === 32 ? sha512_256 : sha512_224, d);
+
+export const native$crypto$md5$write = hashWrite;
+export const native$crypto$md5$reset = hashReset;
+export const native$crypto$md5$clone = hashClone;
+export const native$crypto$md5$sum = hashSum;
+export const native$crypto$md5$save = hashSave;
+export const native$crypto$md5$load = hashLoad;
+export const native$crypto$sha1$write = hashWrite;
+export const native$crypto$sha1$reset = hashReset;
+export const native$crypto$sha1$clone = hashClone;
+export const native$crypto$sha1$sum = hashSum;
+export const native$crypto$sha1$save = hashSave;
+export const native$crypto$sha1$load = hashLoad;
+export const native$crypto$internal$fips140$sha256$write = hashWrite;
+export const native$crypto$internal$fips140$sha256$reset = hashReset;
+export const native$crypto$internal$fips140$sha256$clone = hashClone;
+export const native$crypto$internal$fips140$sha256$sum = hashSum;
+export const native$crypto$internal$fips140$sha256$save = hashSave;
+export const native$crypto$internal$fips140$sha256$load = hashLoad;
+export const native$crypto$internal$fips140$sha512$write = hashWrite;
+export const native$crypto$internal$fips140$sha512$reset = hashReset;
+export const native$crypto$internal$fips140$sha512$clone = hashClone;
+export const native$crypto$internal$fips140$sha512$sum = hashSum;
+export const native$crypto$internal$fips140$sha512$save = hashSave;
+export const native$crypto$internal$fips140$sha512$load = hashLoad;
+export const native$crypto$sha1$constantTimeSum = hashConstantTimeSum;
+
+export const native$crypto$internal$fips140$hmac$sum = hmacSum;
+export const native$crypto$internal$fips140$pbkdf2$derive = pbkdf2;
+
+export const native$crypto$md5$once = (p: S<number>, out: number[]): boolean => hashOnce(md5, p, out);
+export const native$crypto$sha1$once = (p: S<number>, out: number[]): boolean => hashOnce(sha1, p, out);
+export const native$crypto$sha256$once256 = (p: S<number>, out: number[]): boolean => hashOnce(sha256, p, out);
+export const native$crypto$sha256$once224 = (p: S<number>, out: number[]): boolean => hashOnce(sha224, p, out);
+export const native$crypto$sha512$once512 = (p: S<number>, out: number[]): boolean => hashOnce(sha512, p, out);
+export const native$crypto$sha512$once384 = (p: S<number>, out: number[]): boolean => hashOnce(sha384, p, out);
+export const native$crypto$sha512$once512_224 = (p: S<number>, out: number[]): boolean => hashOnce(sha512_224, p, out);
+export const native$crypto$sha512$once512_256 = (p: S<number>, out: number[]): boolean => hashOnce(sha512_256, p, out);
+
 // ---- crypto/internal/fips140/sha3 ----
 
 // keccakF1600Generic(da *[200]byte) permutes the Keccak state, the 25
@@ -1411,7 +1463,7 @@ export function native$internal$bytealg$abigen_runtime_cmpstring(a: string, b: s
 }
 
 export function native$internal$bytealg$MakeNoZero(n: number): Slice<number> {
-  return makeSlice(n, n, () => 0);
+  return makeSlice(n, n, tUint8.zero); // a Uint8Array, as make([]byte, n) is
 }
 
 // ---- sync/atomic ----
