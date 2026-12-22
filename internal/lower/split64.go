@@ -788,7 +788,7 @@ func (g *pairGen) rotate(h, l string, k int) (string, string) {
 	if k == 0 {
 		return h, l
 	}
-	return fmt.Sprintf("((%s << %d) | (%s >>> %d))", h, k, l, 32-k), fmt.Sprintf("((%s << %d) | (%s >>> %d))", l, k, h, 32-k)
+	return orHalves(shiftHalf(h, "<<", k), shiftHalf(l, ">>>", 32-k)), orHalves(shiftHalf(l, "<<", k), shiftHalf(h, ">>>", 32-k))
 }
 
 // count lowers a function of math or math/bits of a uint64 whose result is
@@ -917,6 +917,9 @@ func (g *pairGen) binary(op token.Token, ah, al, bh, bl string) (string, string)
 			bh, bl = halvesOf(-c)
 			return g.binary(token.ADD, ah, al, bh, bl)
 		}
+		if bl == "0" { // b << 32
+			return "((" + ah + " - " + bh + ") | 0)", al
+		}
 		if ah == "0" && al == "0" { // -b
 			bl = g.simple(bl)
 			return "((~" + bh + " + (" + bl + " === 0 ? 1 : 0)) | 0)", "(-" + bl + " | 0)"
@@ -929,9 +932,15 @@ func (g *pairGen) binary(op token.Token, ah, al, bh, bl string) (string, string)
 		if intLiteral(al) && !intLiteral(bl) {
 			ah, al, bh, bl = bh, bl, ah, al
 		}
-		if bl == "0" {
-			if bh == "0" {
+		if al == "0" {
+			ah, al, bh, bl = bh, bl, ah, al
+		}
+		if bl == "0" { // no carry
+			switch {
+			case bh == "0":
 				return ah, al
+			case ah == "0":
+				return bh, al
 			}
 			return "((" + ah + " + " + bh + ") | 0)", al
 		}
@@ -964,6 +973,12 @@ func (g *pairGen) mul(ah, al, bh, bl string) (string, string) {
 	if _, ok := literalHalves(ah, al); ok { // a constant factor on the left
 		ah, al, bh, bl = bh, bl, ah, al
 	}
+	if al == "0" { // a << 32
+		return "Math.imul(" + ah + ", " + bl + ")", "0"
+	}
+	if bl == "0" {
+		return "Math.imul(" + al + ", " + bh + ")", "0"
+	}
 	al = g.simple(al)
 	var mh string
 	if c, ok := literalHalves(bh, bl); ok {
@@ -971,10 +986,6 @@ func (g *pairGen) mul(ah, al, bh, bl string) (string, string) {
 			return g.shift(token.SHL, ah, al, bits.TrailingZeros64(c), false)
 		}
 		switch lu := uint32(c); {
-		case c == 0:
-			return "0", "0"
-		case lu == 0:
-			return "Math.imul(" + al + ", " + bh + ")", "0"
 		case lu < 1<<16:
 			mh = fmt.Sprintf("((((%s >>> 16) * %d) + (((%s & 65535) * %d) >>> 16)) >>> 16)", al, lu, al, lu)
 		default:
@@ -1065,43 +1076,55 @@ func (g *pairGen) shift(op token.Token, ah, al string, k int, signed bool) (stri
 			return "0", "0"
 		case k < 32:
 			al = g.simple(al)
-			if ah == "0" {
-				return fmt.Sprintf("(%s >>> %d)", al, 32-k), fmt.Sprintf("(%s << %d)", al, k)
-			}
-			return fmt.Sprintf("((%s << %d) | (%s >>> %d))", ah, k, al, 32-k), fmt.Sprintf("(%s << %d)", al, k)
-		case k == 32:
-			return al, "0"
-		default:
-			return fmt.Sprintf("(%s << %d)", al, k-32), "0"
+			return orHalves(shiftHalf(ah, "<<", k), shiftHalf(al, ">>>", 32-k)), shiftHalf(al, "<<", k)
 		}
+		return shiftHalf(al, "<<", k-32), "0"
 	}
+	shr := ">>>"
+	sign := "0" // the high half when k >= 32
 	if signed {
+		shr = ">>"
 		ah = g.simple(ah)
-		switch {
-		case k >= 64:
-			return "(" + ah + " >> 31)", "(" + ah + " >> 31)"
-		case k < 32:
-			return fmt.Sprintf("(%s >> %d)", ah, k), fmt.Sprintf("((%s >>> %d) | (%s << %d))", al, k, ah, 32-k)
-		case k == 32:
-			return "(" + ah + " >> 31)", ah
-		default:
-			return "(" + ah + " >> 31)", fmt.Sprintf("(%s >> %d)", ah, k-32)
-		}
+		sign = shiftHalf(ah, ">>", 31)
 	}
 	switch {
 	case k >= 64:
-		return "0", "0"
+		return sign, sign
 	case k < 32:
-		if ah == "0" {
-			return "0", fmt.Sprintf("(%s >>> %d)", al, k)
-		}
 		ah = g.simple(ah)
-		return fmt.Sprintf("(%s >>> %d)", ah, k), fmt.Sprintf("((%s >>> %d) | (%s << %d))", al, k, ah, 32-k)
-	case k == 32:
-		return "0", ah
-	default:
-		return "0", fmt.Sprintf("(%s >>> %d)", ah, k-32)
+		return shiftHalf(ah, shr, k), orHalves(shiftHalf(al, ">>>", k), shiftHalf(ah, "<<", 32-k))
 	}
+	return sign, shiftHalf(ah, shr, k-32)
+}
+
+// shiftHalf lowers a shift of a half by a constant below 32.
+func shiftHalf(a, op string, k int) string {
+	if k == 0 {
+		return a
+	}
+	if n, err := strconv.ParseInt(a, 10, 32); err == nil {
+		x := int32(n)
+		switch op {
+		case "<<":
+			x <<= k
+		case ">>":
+			x >>= k
+		default:
+			x = int32(uint32(x) >> k)
+		}
+		return strconv.Itoa(int(x))
+	}
+	return "(" + a + " " + op + " " + strconv.Itoa(k) + ")"
+}
+
+func orHalves(a, b string) string {
+	switch {
+	case a == "0":
+		return b
+	case b == "0":
+		return a
+	}
+	return "(" + a + " | " + b + ")"
 }
 
 // rangePair lowers a range loop over an int64 or uint64 whose variable v is
