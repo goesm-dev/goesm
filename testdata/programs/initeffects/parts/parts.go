@@ -252,3 +252,31 @@ var _u42 = func() bool { it := items[1]; p := &it; (*p).n += 10000; return true 
 var _u43 = locals(1, [2]int{})
 var _u44 = func() bool { *total() += 1000; grid()[0] = 8; return true }()
 var _u45 = func() bool { var v any = &Total; *v.(*int) += 2000; return true }()
+
+// The Location of a time.Time, written through a type parameter.
+
+func zeroOf[T any](p *T) bool               { var z T; *p = z; return true }
+func resetAll[T any](ps ...*T) bool         { return zeroOf(ps[0]) }
+func locationOf(t time.Time) *time.Location { return t.Location() }
+
+var (
+	Zones = []*time.Location{time.FixedZone("A", 5400), time.FixedZone("B", 5400), time.FixedZone("C", 5400), time.FixedZone("D", 5400)}
+	zoneA = time.FixedZone("E", 5400)
+	ZoneE = zoneA
+	zoned = time.Unix(0, 0).In(Zones[2])
+)
+
+var _u46 = zeroOf(Zones[0])
+var _u47 = resetAll(Zones[1], Zones[1])
+var _u48 = zeroOf(zoned.Location())
+var _u49 = zeroOf(locationOf(time.Unix(0, 0).In(Zones[3])))
+var _u50 = zeroOf(zoneA)
+
+// A function that a call returns next to other results.
+
+func pair() (func(), int)                      { return func() { note("returned with a number") }, 1 }
+func withPair(f func(func(), int)) bool        { f(pair()); return true }
+func twice(f func(func(), int), g func()) bool { f(g, 2); return true }
+
+var _u51 = withPair(func(g func(), n int) { g() })
+var _u52 = twice(func(g func(), n int) { g() }, func() { note("passed with a number") })

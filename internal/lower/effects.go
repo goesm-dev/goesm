@@ -887,12 +887,25 @@ func isPkgVar(v *types.Var) bool {
 	return v.Pkg() != nil && v.Parent() == v.Pkg().Scope()
 }
 
-// isLocation reports whether t is time.Location, whose values nobody writes
-// once they are made: a time.Time, which points to one, is a plain value.
-// Only *p = v can write one in place, which loc finds.
-func isLocation(t types.Type) bool {
+// isTime reports whether t is time.Time, whose values count as having no
+// pointers: a Time points to its Location, but no code writes the Location
+// through it. class does not track the pointer a Time returns.
+func isTime(t types.Type) bool {
 	n, ok := types.Unalias(t).(*types.Named)
-	return ok && n.Obj().Name() == "Location" && n.Obj().Pkg() != nil && n.Obj().Pkg().Path() == "time"
+	return ok && n.Obj().Name() == "Time" && n.Obj().Pkg() != nil && n.Obj().Pkg().Path() == "time"
+}
+
+// timeField reports whether e is a field of a time.Time.
+func timeField(info *types.Info, e ast.Expr) bool {
+	sel, ok := ast.Unparen(e).(*ast.SelectorExpr)
+	if !ok || info.Selections[sel] == nil {
+		return false
+	}
+	t := info.TypeOf(sel.X)
+	if p, ok := under(t).(*types.Pointer); ok {
+		t = p.Elem()
+	}
+	return isTime(t)
 }
 
 // elemType returns the type of the elements of a slice, or t for another
@@ -915,13 +928,14 @@ func hasPointersSeen(t types.Type, seen map[types.Type]bool) bool {
 	if t == nil {
 		return true
 	}
+	if isTime(t) {
+		return false
+	}
 	switch u := under(t).(type) {
 	case *types.Basic:
 		return u.Kind() == types.UnsafePointer
 	case *types.Signature:
 		return false // calling a function value is accounted for on its own
-	case *types.Pointer:
-		return !isLocation(u.Elem())
 	case *types.Struct:
 		if seen[t] {
 			return false
@@ -1458,6 +1472,9 @@ func (b *effBody) class(e ast.Expr) effTarget {
 		}
 	case *ast.SelectorExpr:
 		if sel := info.Selections[e]; sel != nil {
+			if timeField(info, e) {
+				return effUnknownT // the Location of a Time
+			}
 			if sel.Kind() == types.FieldVal {
 				return b.class(e.X)
 			}
@@ -1625,9 +1642,6 @@ func (b *effBody) loc(e ast.Expr) effTarget {
 			return b.class(e.X)
 		}
 	case *ast.StarExpr:
-		if isLocation(info.TypeOf(e)) {
-			return effUnknownT // *time.Local = *l
-		}
 		return b.class(e.X)
 	case *ast.CompositeLit:
 		return effFreshT
@@ -1646,7 +1660,7 @@ func (b *effBody) store(lhs ast.Expr, e ast.Expr) {
 	if t.class != effLocal {
 		b.sum.record(t, func() string { return "write at " + b.where(pos) })
 	}
-	if e != nil && !hasPointers(b.info.TypeOf(e)) {
+	if e != nil && !hasPointers(b.info.TypeOf(e)) || timeField(b.info, lhs) {
 		return
 	}
 	var c effTarget
@@ -1873,9 +1887,19 @@ func (b *effBody) call(call *ast.CallExpr) {
 		// function values among them.
 		var passed []effTarget
 		for _, e := range call.Args {
-			if isFuncType(info.TypeOf(e)) {
+			t := info.TypeOf(e)
+			if isFuncType(t) {
 				b.callValue(e, []effTarget{effUnknownT}, pos)
-			} else if hasPointers(info.TypeOf(e)) {
+				continue
+			}
+			if r, ok := t.(*types.Tuple); ok { // f(g())
+				for v := range r.Variables() {
+					if isFuncType(v.Type()) {
+						s.taint(func() string { return "call of a function value a call returned at " + b.where(pos) })
+					}
+				}
+			}
+			if hasPointers(t) {
 				passed = append(passed, b.class(e))
 			}
 		}

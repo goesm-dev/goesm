@@ -18,4 +18,8 @@ func main() {
 	fmt.Println(parts.Counter, parts.Once)
 	fmt.Println(time.Unix(0, 0).In(parts.Zone), time.Unix(0, 0).In(time.Local))
 	fmt.Println(parts.Total, parts.Size, parts.Grid, parts.Start)
+	for _, z := range append(parts.Zones, parts.ZoneE) {
+		fmt.Printf("%q ", z.String())
+	}
+	fmt.Println()
 }
