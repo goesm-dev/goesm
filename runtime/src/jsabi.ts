@@ -155,25 +155,38 @@ function setProp(o: Record<string, any>, k: string, x: any): void {
 // handles an exported signature names their JS methods (emitJSMethods);
 // a handle it could not see coming, such as one held by an `any` or of a
 // generic type (whose class all instantiations share), gets them here, from
-// t's method set, as non-enumerable properties of the object itself, so that
-// its fields and copies stay as they are.
+// t's method set: a prototype of t's own comes between the object and its
+// prototype, its class's or, for a pointer made with unsafe, one that reads the
+// fields (view in unsafe.ts).
 function withJSMethods(t: Type, v: any): any {
-  if (withMethodsDone.has(v)) return v;
-  withMethodsDone.add(v);
-  const proto = Object.getPrototypeOf(v);
-  for (const [key, m] of t.methods) {
-    // An unexported method's key is qualified by its package path.
-    if (key.includes(".") || key in proto || isFieldName(t.elem!, key)) continue;
-    Object.defineProperty(v, key, {
-      value: goFuncToJS(m.type, (...a: any[]) => m.fn(v, ...a), true),
-      configurable: true,
-      writable: true,
-    });
+  const base = Object.getPrototypeOf(v);
+  if (Object.hasOwn(base, jsMethods)) return v;
+  let protos = methodProtos.get(base);
+  if (protos === undefined) methodProtos.set(base, protos = new WeakMap());
+  let proto = protos.get(t);
+  if (proto === undefined) {
+    proto = Object.create(base, { [jsMethods]: { value: true } }) as object;
+    for (const [key, m] of t.methods) {
+      // An unexported method's key is qualified by its package path.
+      if (key.includes(".") || key in base || isFieldName(t.elem!, key)) continue;
+      Object.defineProperty(proto, key, {
+        value(this: any, ...args: any[]): any {
+          return callGo(m.type, m.fn, this, args, true);
+        },
+        configurable: true,
+        writable: true,
+      });
+    }
+    protos.set(t, proto);
   }
+  Object.setPrototypeOf(v, proto);
   return v;
 }
 
-const withMethodsDone = /* @__PURE__ */ new WeakSet<object>();
+// methodProtos are the prototypes withJSMethods made, by the prototype below
+// them and the pointer type; jsMethods marks them.
+const methodProtos = /* @__PURE__ */ new WeakMap<object, WeakMap<Type, object>>();
+const jsMethods = /* @__PURE__ */ Symbol();
 
 function isFieldName(t: Type, name: string): boolean {
   return t.fields.some((f) => f.name === name);
@@ -341,42 +354,104 @@ export function goArgsToJS(elem: Type, s: Slice<any> | null): any[] {
 // goFuncToJS wraps a Go function of type t for JavaScript to call. ex is
 // set for a function an exported function returns, which converts like an
 // export wrapper: its final error result, if any, is thrown when it is not
-// nil and left out of the results.
+// nil and left out of the results. A program may hold many of them (each
+// component of a page has its own functions), so a wrapper is one closure,
+// and the function it calls a property of it: an entry of a WeakMap costs the
+// garbage collector more.
 function goFuncToJS(t: Type, f: (...a: any[]) => any, ex = false): (...a: any[]) => any {
-  const ps = t.params, rs = t.results, n = ps.length;
-  const hasErr = ex && rs.length > 0 && rs[rs.length - 1] === errorType;
-  const nres = hasErr ? rs.length - 1 : rs.length;
-  const result = (r: any) => {
-    if (rs.length === 0) return undefined;
-    const v = rs.length === 1 ? [r] : r;
-    if (hasErr && v[nres] !== null) throw goError(v[nres]);
-    return nres === 0 ? undefined : nres === 1 ? goToJS(rs[0], v[0], ex) : rs.slice(0, nres).map((rt, i) => goToJS(rt, v[i], ex));
-  };
-  const js = function (...args: any[]): any {
-    const a = new Array(n);
-    for (let i = 0; i < n; i++) {
-      a[i] = t.variadic && i === n - 1
-        ? new Slice(args.slice(i).map((x) => jsToGo(ps[i].elem!, x, ex)), 0, Math.max(args.length - i, 0), Math.max(args.length - i, 0))
-        : jsToGo(ps[i], args[i], ex);
-    }
-    let r;
-    try {
-      r = f(...a);
-    } catch (e) {
-      throw goThrown(e);
-    }
-    // A Go function that blocks was lowered to an async function, which
-    // returns all results in an array.
-    if (r instanceof Promise) return r.then(result, (e) => { throw goThrown(e); });
-    return result(rs.length > 1 ? tuple(r, rs.length) : r);
-  };
-  goFuncs.set(js, f);
+  const n = t.variadic ? 2 : t.params.length;
+  // A function without parameters or with one, as most that a page calls are,
+  // is called without arrays of arguments.
+  const js: any = n === 0 ? () => callGo1(t, f, noRecv, undefined, ex)
+    : n === 1 ? (x: any) => callGo1(t, f, noRecv, x, ex)
+    : (...args: any[]) => callGo(t, f, noRecv, args, ex);
+  js[goFunc] = f;
   return js;
 }
 
-// goFuncs maps the functions goFuncToJS made to the Go functions they call,
-// so a Go function that comes back to Go is itself again.
-const goFuncs = /* @__PURE__ */ new WeakMap<object, (...a: any[]) => any>();
+// goFunc is the property of the functions goFuncToJS made that holds the Go
+// function they call, so a Go function that comes back to Go is itself again.
+const goFunc = /* @__PURE__ */ Symbol();
+// noRecv is callGo's recv for a function that is not a method.
+const noRecv = /* @__PURE__ */ Symbol();
+
+// callGo calls the Go function f of type t, or the method f with the receiver
+// recv, with the arguments args of a JavaScript caller, and returns its result
+// converted for the caller; see goFuncToJS for ex.
+function callGo(t: Type, f: (...a: any[]) => any, recv: any, args: any[], ex: boolean): any {
+  const ps = t.params, n = ps.length;
+  if (n < 2 && !t.variadic) return callGo1(t, f, recv, args[0], ex);
+  const a: any[] = recv === noRecv ? [] : [recv];
+  for (let i = 0; i < n; i++) {
+    if (t.variadic && i === n - 1) {
+      const rest: any[] = [];
+      for (let j = i; j < args.length; j++) rest.push(jsToGo(ps[i].elem!, args[j], ex));
+      a.push(new Slice(rest, 0, rest.length, rest.length));
+    } else a.push(jsToGo(ps[i], args[i], ex));
+  }
+  let r;
+  try {
+    r = f(...a);
+  } catch (e) {
+    throw goThrown(e);
+  }
+  return goReturned(t, r, ex);
+}
+
+// callGo1 is callGo for a function without parameters, or with one, whose
+// argument is x.
+function callGo1(t: Type, f: (...a: any[]) => any, recv: any, x: any, ex: boolean): any {
+  const one = t.params.length === 1;
+  if (one) x = jsToGo(t.params[0], x, ex);
+  let r;
+  try {
+    r = recv === noRecv ? (one ? f(x) : f()) : one ? f(recv, x) : f(recv);
+  } catch (e) {
+    throw goThrown(e);
+  }
+  return goReturned(t, r, ex);
+}
+
+// goReturned converts what a call of a Go function of type t returned. One
+// that blocks was lowered to an async function, which returns all results in
+// an array.
+function goReturned(t: Type, r: any, ex: boolean): any {
+  if (r instanceof Promise) return r.then((r) => goResult(t, r, ex), (e) => { throw goThrown(e); });
+  return goResult(t, t.results.length > 1 ? tuple(r, t.results.length) : r, ex);
+}
+
+// goResult converts the result r of a Go function of type t, an array of its
+// results when it has several.
+function goResult(t: Type, r: any, ex: boolean): any {
+  const rs = t.results;
+  let n = rs.length;
+  if (ex && n > 0 && rs[n - 1] === errorType) {
+    const err = n-- === 1 ? r : r[n];
+    if (err !== null) throw goError(err);
+  }
+  if (n === 0) return undefined;
+  if (rs.length === 1) return goToJS(rs[0], r, ex);
+  if (n === 1) return goToJS(rs[0], r[0], ex);
+  const out = new Array(n);
+  for (let i = 0; i < n; i++) out[i] = goToJS(rs[i], r[i], ex);
+  return out;
+}
+
+// goFuncOf is the Go function the JavaScript function f calls when goFuncToJS
+// made f, and otherwise undefined. With callGoFunc it lets a program that takes
+// many functions from Go, as gosfc does for each component of a page, do
+// without a wrapper for each: the Go function of its lookup function returns the
+// others as the interface values they are.
+export function goFuncOf(f: any): ((...a: any[]) => any) | undefined {
+  return f[goFunc];
+}
+
+// callGoFunc calls the Go function v holds with args, converting these and
+// the results as the wrapper goFuncToJS makes of a function an exported
+// function returns does.
+export function callGoFunc(v: Iface, args: any[]): any {
+  return callGo(v.t, v.v, noRecv, args, true);
+}
 
 // jsFuncToGo wraps the JavaScript function f for Go to call as a function of
 // type t: the arguments are converted to JavaScript, the results to Go. An
@@ -384,9 +459,9 @@ const goFuncs = /* @__PURE__ */ new WeakMap<object, (...a: any[]) => any>();
 // panics otherwise.
 function jsFuncToGo(t: Type, f: any): any {
   if (f === null || f === undefined) return null;
-  const g = goFuncs.get(f);
-  if (g !== undefined) return g;
   if (typeof f !== "function") plainPanic(`goesm: a JavaScript ${typeof f} cannot be converted to ${t.str}`);
+  const g = f[goFunc];
+  if (g !== undefined) return g;
   const ps = t.params, rs = t.results;
   const hasErr = rs.length > 0 && rs[rs.length - 1] === errorType;
   const nres = hasErr ? rs.length - 1 : rs.length;

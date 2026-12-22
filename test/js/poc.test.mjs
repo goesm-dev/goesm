@@ -312,8 +312,15 @@ test("JS calling ABI: handles inside an any, of generic types, have their method
   assert.deepEqual(names.Get(), ["あ"]);
   names.Set(["い", "う"]);
   assert.deepEqual(names.Get(), ["い", "う"]);
-  // The methods are not fields.
+  // The methods are not fields, and are the same for the handles of a type.
   assert.deepEqual(Object.keys(box), Object.keys(box).filter((k) => k !== "Get" && k !== "Set"));
+  assert.equal(m.Lookup("box").Get, box.Get);
+  assert.notEqual(names.Get, box.Get);
+  // A pointer to a value of another type reads that type's fields, also after
+  // an ordinary handle of its own type got the methods.
+  assert.equal(m.Lookup("cast").Get(), 11);
+  assert.equal(m.Lookup("cast").Get(), 11);
+  assert.equal(m.Lookup("box").Get(), 7);
   // A handle another package of the module boxed, which the entry forwards.
   assert.equal(m.Lookup("registry").N(), 3);
   // Handles that generic code boxed, from a type parameter.
@@ -343,6 +350,42 @@ test("JS calling ABI: pointers, self-embedding structs and returned functions", 
   assert.equal(parse("42"), 42);
   assert.throws(() => parse("x"), { name: "GoError", message: 'strconv.Atoi: parsing "x": invalid syntax' });
   assert.deepEqual(m.Grouper()(["go", "ts!"]), new Map([[2, ["go"]], [3, ["ts!"]]]));
+});
+
+test("JS calling ABI: functions inside an any, by the shape of their type", async () => {
+  const m = await load("GOESM_JSEXPORT");
+  const none = m.Func("none");
+  assert.equal(none(), undefined);
+  assert.equal(m.Func("calls")(), 1);
+  // A Go function that comes back to Go is itself again, and arguments
+  // beyond the parameters are dropped.
+  assert.equal(m.Func("same")(none, 1, 2), true);
+  assert.equal(m.Func("calls")("x"), 2);
+  assert.deepEqual(m.Func("two")("あ", "い"), ["いあ", 3]);
+  assert.deepEqual(m.Func("two")("あ"), ["あ", 3]);
+  const sum = m.Func("sum");
+  assert.deepEqual([sum(), sum(1), sum(1, 2), sum(1, 2, 3)], [0, 1, 3, 6]);
+  assert.equal(m.Func("check")(true), undefined);
+  assert.throws(() => m.Func("check")(false), { name: "GoError", message: "empty input" });
+  assert.equal(m.Func("parse")("ff", 16), 255n);
+  assert.throws(() => m.Func("parse")("ff", 10), { name: "GoError" });
+  assert.deepEqual(await m.Func("later")("う"), ["later う", 3]);
+  assert.throws(() => m.Func("fail")(), { name: "GoPanic", message: /だめ/ });
+  // They have no properties a caller would see.
+  assert.deepEqual(Object.keys(none), []);
+});
+
+test("JS calling ABI: a Go function and its wrapper", async () => {
+  const src = "../../runtime/src/";
+  const rt = await import(new URL(src + "index.ts", import.meta.url).href);
+  const abi = await import(new URL(src + "jsabi.ts", import.meta.url).href);
+  const t = rt.funcOf([rt.tString], [rt.tString], false);
+  const f = (s) => s + "!";
+  const js = abi.goToJS(t, f, true);
+  assert.equal(js("あ"), "あ!");
+  assert.equal(abi.goFuncOf(js), f);
+  assert.equal(abi.goFuncOf(f), undefined);
+  assert.equal(abi.callGoFunc(rt.box(t, f), ["あ"]), "あ!");
 });
 
 test("JS calling ABI: a time.Time is a Date", async () => {
