@@ -31,6 +31,7 @@ import {
 import type { S } from "./index.ts";
 import { fmtFixed, fmtShortest, formatFloat64, mayTie, parseFloat64, roundToEven, sprintf, tieScale } from "./fmt.ts";
 import { jsonMarshal, jsonSyntax, jsonUnmarshal, registerJSONErrors, registerTypeOf } from "./json.ts";
+import { addEnumValue, addField, endPlan, newEnum, newPlan, protoMarshal, protoUnmarshal } from "./protojson.ts";
 
 // ---- runtime ----
 
@@ -533,6 +534,15 @@ export function native$encoding$json$fastUnmarshal(data: S<number>, v: Iface | n
 export function native$encoding$json$syntaxError(data: S<number>): [string, number] {
   return jsonSyntax(bytesToString(data)) ?? ["", 0];
 }
+// protojson's Marshal and Unmarshal (see the patches of
+// google.golang.org/protobuf/encoding/protojson and protojson.ts).
+export const native$google$golang$org$protobuf$encoding$protojson$goesmMarshal = protoMarshal;
+export const native$google$golang$org$protobuf$encoding$protojson$goesmUnmarshal = protoUnmarshal;
+export const native$google$golang$org$protobuf$encoding$protojson$goesmNewPlan = newPlan;
+export const native$google$golang$org$protobuf$encoding$protojson$goesmAddField = addField;
+export const native$google$golang$org$protobuf$encoding$protojson$goesmEndPlan = endPlan;
+export const native$google$golang$org$protobuf$encoding$protojson$goesmNewEnum = newEnum;
+export const native$google$golang$org$protobuf$encoding$protojson$goesmAddEnumValue = addEnumValue;
 export function native$encoding$json$registerErrors(
   syntax: (msg: string, off: bigint) => Iface,
   type: (value: string, ptr: Iface, off: bigint, struct: string, field: string) => Iface,
@@ -2308,15 +2318,24 @@ export function native$fmt$writeStd(fd: number, s: string): string {
   }
 }
 
+// The standard logger's output (patch log/log.go), without os.File.
+export function native$log$writeStderr(b: Slice<number> | null): string {
+  return native$fmt$writeStd(2, bytesToString(b));
+}
+
 // ---- internal/godebug and runtime/debug ----
 
-// GODEBUG settings come from the host's environment at start-up; goesm has
-// no default GODEBUG of its own, and no runtime metrics.
-export function native$internal$godebug$writeStderr(b: Slice<number> | null): void {
-  if (b === null) return;
-  let s = "";
-  for (let i = 0; i < b.$length; i++) s += String.fromCharCode(b.$array[b.$offset + i]);
-  writeStd(2, s);
+// GODEBUG settings come from the host's environment at start-up, and goesm has
+// no default GODEBUG of its own. The last setting of a name counts. One with a
+// pattern of the call stacks it is for (name=value#pattern) is off, as there
+// are no call stacks to match.
+let godebug: string | null = null;
+export function native$internal$godebug$value(name: string): string {
+  godebug ??= "," + fromJSString(gproc?.env?.GODEBUG ?? "");
+  const i = godebug.lastIndexOf("," + name + "=");
+  if (i < 0) return "";
+  const v = godebug.slice(i + name.length + 2).split(",", 1)[0];
+  return v.includes("#") ? "" : v;
 }
 // crypto/internal/fips140's service indicator and crypto/fips140's bypass
 // flag are per-goroutine in gc; goroutines never run in parallel here, and
@@ -2363,11 +2382,6 @@ export function native$crypto$internal$boring$sig$StandardCrypto(): void {}
 export function native$crypto$fips140$setBypass(): void { fipsBypass = true; }
 export function native$crypto$fips140$isBypassed(): boolean { return fipsBypass; }
 export function native$crypto$fips140$unsetBypass(): void { fipsBypass = false; }
-export function native$internal$godebug$setUpdate(update: (def: string, env: string) => void): void {
-  update(fromJSString(""), fromJSString(gproc?.env?.GODEBUG ?? ""));
-}
-export function native$internal$godebug$registerMetric(_name: string, _read: () => bigint): void {}
-export function native$internal$godebug$setNewIncNonDefault(_f: (name: string) => () => void): void {}
 
 // The runtime/debug knobs have nothing to tune in a JS host: each setter
 // records its value and returns the previous one.

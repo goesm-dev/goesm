@@ -80,6 +80,7 @@ export class Type {
   // Whether this dynamic type implements each interface type asked about
   // (implementsIface); addMethods clears it.
   impls: Map<Type, boolean> | null = null;
+  hash: ((v: any) => any) | null | undefined = undefined; // see hashFn
   zeroSized = 0; // for a struct: 0 not known yet, 1 no, 2 zero-sized (see zeroSized)
   // The same methods' functions by key, for calls through interfaces: a
   // property access is cached at each call site (see icall in the lowering).
