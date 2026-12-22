@@ -25,7 +25,7 @@ import {
   alignOf, arrayElemRef, arrayOf, bytesToString, c64, chanCap, chanOf, close, encodeRune, equal, fieldRef, canonical,
   funcOf, icall, makeChan, makeMap, mapClear, mapDelete, mapLookup, mapOf, mapRange, mapSet, methodKey,
   newPtr, plainPanic, ptrTo, runesToString, select, slice, sliceArray, sliceClear, sliceData,
-  sliceElemRef, sliceLit, sliceToArrayPtr, sliceOf, stringToBytes, stringToRunes, getG, setGLSPropagate, ptrAt, topString,
+  arrayCap, sliceElemRef, sliceLit, sliceToArrayPtr, sliceOf, stringToBytes, stringToRunes, getG, setGLSPropagate, ptrAt, topString,
   goThrown, typeArgsName, $R, tuple, untuple, jsNull, toRef, fromRef, isASCII, noteASCII, setHTTPServer, hostListen, hostBuiltin, decodeRuneAt,
 } from "./index.ts";
 import type { S } from "./index.ts";
@@ -1722,7 +1722,7 @@ export function native$reflect$convertValue(dst: Type, src: Type, x: any): any {
   if (dk === Kind.Pointer && sk === Kind.Slice) {
     if (x === null) return null;
     if (x.$array instanceof Uint8Array && x.$length >= dst.elem!.len) return sliceToArrayPtr(x, dst.elem!.len);
-    if (x.$offset === 0 && x.$array.length === dst.elem!.len) return x.$array;
+    if (x.$offset === 0 && arrayCap(x.$array) === dst.elem!.len) return x.$array;
     plainPanic("reflect: converting a slice to an array pointer that does not share its whole backing array is not supported by goesm");
   }
   return copy(src, x);
