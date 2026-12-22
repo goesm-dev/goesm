@@ -51,12 +51,14 @@ func TestAsyncStaysLocal(t *testing.T) {
 			// the code that cannot reach them synchronous.
 			program: "asyncprecise",
 			async:   []string{"chanReader$Read", "drain", "source$next", "handle", "shout", "main"},
-			sync:    []string{"randomLen", "quote", "applyAll", "env", "setup", "once", "pooled"},
+			sync:    []string{"randomLen", "quote", "applyAll", "env", "setup", "once", "pooled", "lengths"},
 			syncStd: map[string][]string{
 				"crypto/rand":   {"Read"},
 				"encoding/json": {"Encoder$Encode"},
 				"os":            {"Getenv"},
 				"sync":          {"Pool$Get"},
+				// Only code that never runs passes Each a function that waits.
+				"programs/asyncprecise/walk": {"Each"},
 			},
 		},
 		{

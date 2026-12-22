@@ -65,6 +65,7 @@ v0.0.1-beta.9 以降に `main` に入った変更です。差分は [v0.0.1-beta
   - interface 型の変数、unexported な struct の field、parameter、結果は、次の条件を満たすとき、その型の method だけを呼ぶとみなします (`internal/lower/ifacevars.go`)。条件は、既知の型の値しか持たないこと、アドレスを取られないこと、値をすべて代入・composite literal・引数・return から受け取ることです。これまでは `Read` が待つ `io.Reader` が 1 つあると、`io.Reader` を通したすべての `Read` が block していました。`crypto/rand.Reader` を通して `crypto/rand.Read` も async になっていました。同じ generic なコードから届くデコーダーの reader を通して、`json.Encoder.Encode` も async になっていました。パッチした `regexp` のエンジンのうち `inputString` と `inputBytes` しか読まないものは、それ自体が同期になり、`$sync` の複製を作りません。
   - 関数型の変数は、関数を返す結果が既知である宣言された関数の呼び出しからも値を受け取れます。`var copyenv = sync.OnceFunc(f)` がその例です。これまではプログラムのどこかで `func()` が block すると、`syscall` の `copyenv` を通して `os.Getenv` が async になっていました。さらに、`New` からそれを呼ぶ `sync.Pool` を通して、`fmt`、`regexp`、`encoding/json` も async になっていました。
   - 一部の関数値は、値が既知である関数型の変数にしか格納されません。その変数も、呼び出し、同種の変数への格納、nil との比較にしか使われません。このような関数値は、同じ signature を持つ未知の関数値の呼び出しでは数えません。package 変数にある block する `func(string) string` があっても、`[]func(string) string` を通した呼び出しは async になりません。
+  - 一度も実行されない関数の中の関数リテラルにある呼び出しは、引数に渡す関数を数えなくなりました。これまでは `sync.OnceFunc` を使わないプログラムでも、その結果が呼ぶ `sync.Once.Do` が async になることがありました。
   - JavaScript から Go に渡る値は、これまでどおり未知として扱います。対象は、JavaScript が呼ぶ関数と method (entry の関数と、JavaScript が受け取る handle の method) の引数と、Go が JavaScript に渡す関数値です。後者には、これらの関数と method の結果と、`//goesm:import` の関数の引数があり、JavaScript はそれを Go に渡し返すことがあります (`test/js/poc.test.mjs`)。
 
 ### 修正
@@ -84,6 +85,7 @@ v0.0.1-beta.9 以降に `main` に入った変更です。差分は [v0.0.1-beta
   - 本体のない関数に引数 1 つの `//go:linkname` がある場合も、引数 2 つの場合と同じく、別のパッケージがそのシンボルに push した関数を呼ぶようになりました。`hmac.New` と `hkdf.Key` が呼ぶ `crypto/internal/fips140hash.Unwrap` は、`crypto/sha3` の hash で panic していました。
   - `chacha20poly1305` (`crypto/hpke` の ChaCha20-Poly1305、`crypto/tls`) が "invalid buffer overlap of output and input" で panic していました。vendor 版の `alias.AnyOverlap` が `reflect.Value.Pointer` のアドレスを比較するため、あらゆる slice の組が重なっていると判定されていました。`crypto/internal/fips140/alias` と同じく、backing array と offset を比較します。
 - 使われないパッケージ変数の初期化子が、ポインタを含まない変数をそのアドレスを通じて変えるとき (`add` が `*p` に書き込む `var _ = add(&total)`)、または配列をその slice を通じて変えるとき、初期化子を省かなくなりました。
+- 初期化式が待つ関数リテラルを渡す package 変数は、同じファイルのすぐ前の宣言がどこからも呼ばれない関数であっても、初期化を終えてからプログラムが先へ進むようになりました。これまでの goesm はそのリテラルを、実行されない前の関数の一部とみなし、await していませんでした (`testdata/programs/asyncflows/atinit`)。
 
 ### JS calling ABI
 
@@ -91,7 +93,7 @@ v0.0.1-beta.9 以降に `main` に入った変更です。差分は [v0.0.1-beta
 
 ### ツール
 
-- `goesm emit-ts -blocking` は、ビルドした各パッケージのモジュールの隣に `<package>.blocking.json` を書き出します。そのパッケージでブロックする関数と関数リテラルを、待つ操作までの呼び出しの連なりとともに並べます。連なりはインターフェースのメソッド、関数値、関数の引数の呼び出しもたどり、そうした呼び出しが届きうるもののうちブロックするメソッドか関数を挙げます ([docs/js-exports.ja.md](docs/js-exports.ja.md#ブロックする関数))。
+- `goesm emit-ts -blocking` は、ビルドした各パッケージのモジュールの隣に `<package>.blocking.json` を書き出します。そのパッケージでブロックする関数と関数リテラルを、待つ操作までの最短の呼び出しの連なりとともに並べます。連なりはインターフェースのメソッド、関数値、関数の引数の呼び出しもたどり、そうした呼び出しが届きうるもののうちブロックするメソッドか関数を挙げます。待つ `Lock` からは、ミューテックスを保持している間にブロックするものへ進みます ([docs/js-exports.ja.md](docs/js-exports.ja.md#ブロックする関数))。
 - `goesm emit-ts` が出力する TS→Go の source map (inline のものと `<module>.ts.map`) は、`.go` ファイルを絶対パスではなく module のディレクトリからの相対パスで示すようになりました。木を移動しても公開しても map が使えます。
 
 ## v0.0.1-beta.9

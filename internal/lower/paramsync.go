@@ -529,10 +529,11 @@ type paramKey struct {
 	idx int
 }
 
-// A siteRef is a static call site and the declared function whose body it
-// is directly in, or nil.
+// A siteRef is a static call site, the unit it is in, and the declared
+// function whose body it is directly in, nil in a literal.
 type siteRef struct {
 	s     callSite
+	unit  *unit
 	owner *types.Func
 }
 
@@ -547,7 +548,7 @@ func (p *Program) findNonEscaping() {
 	for _, u := range p.units {
 		owner, _ := u.key.(*types.Func)
 		for _, s := range u.sites {
-			p.sitesOf[s.fn] = append(p.sitesOf[s.fn], siteRef{s, owner})
+			p.sitesOf[s.fn] = append(p.sitesOf[s.fn], siteRef{s, u, owner})
 			sited[s.call] = true
 		}
 	}
@@ -826,7 +827,7 @@ func (p *Program) paramBlocker(fn *types.Func, idx int, sig *types.Signature, se
 		}
 	}
 	for _, r := range p.sitesOf[fn] {
-		if p.live != nil && r.owner != nil && !p.live(r.owner) {
+		if p.live != nil && !p.live(r.unit.key) {
 			continue // a call that never runs
 		}
 		arg := siteArg(r.s, idx)
@@ -865,7 +866,7 @@ func (p *Program) paramBlocker(fn *types.Func, idx int, sig *types.Signature, se
 				continue
 			}
 		}
-		if b := p.dynSigBlocker(sig, &unit{encl: r.owner}, p.units); b != nil {
+		if b := p.dynSigBlocker(sig, &unit{encl: r.unit.encl}, p.units); b != nil {
 			return b
 		}
 	}

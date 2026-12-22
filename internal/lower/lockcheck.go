@@ -1,6 +1,7 @@
 package lower
 
 import (
+	"cmp"
 	"go/ast"
 	"go/token"
 	"go/types"
@@ -56,6 +57,18 @@ type mutexCall struct {
 }
 
 func (mc mutexCall) direct() bool { return mc.key != nil }
+
+// A heldSection is a critical section that holds its mutex across a
+// blocking operation, or that nothing delimits.
+type heldSection struct {
+	mutexCall
+	at token.Pos // of the Lock call, or of a Lock method value
+
+	// The statement of the section that may block, nil if nothing
+	// delimits the section.
+	stmt ast.Stmt
+	info *types.Info
+}
 
 func isLock(method string) bool { return method == "Lock" || method == "RLock" }
 
@@ -201,10 +214,10 @@ func lockStmt(info *types.Info, s ast.Stmt) (mutexCall, bool) {
 	return mutexMethod(info, call)
 }
 
-// heldSections returns the Lock calls whose critical section holds the
-// mutex across a blocking operation, under the current blocking analysis.
-func (p *Program) heldSections() []mutexCall {
-	var out []mutexCall
+// heldSections returns the critical sections that hold their mutex across a
+// blocking operation, under the current blocking analysis.
+func (p *Program) heldSections() []heldSection {
+	var out []heldSection
 	for _, pkg := range p.Pkgs {
 		if isSyncPkg(pkg) {
 			continue
@@ -235,7 +248,7 @@ func (p *Program) heldSections() []mutexCall {
 					// switch initializer, an argument, a deferred Lock).
 					if mc, ok := mutexMethod(info, n); ok {
 						if mc.method == "TryLock" || mc.method == "TryRLock" || (isLock(mc.method) && !inList[n]) {
-							out = append(out, mc)
+							out = append(out, heldSection{mutexCall: mc, at: n.Pos()})
 						}
 					}
 					return true
@@ -244,7 +257,8 @@ func (p *Program) heldSections() []mutexCall {
 					// indirect section nothing delimits.
 					if sel, ok := info.Selections[n]; ok && !callees[n] && (sel.Kind() == types.MethodVal || sel.Kind() == types.MethodExpr) {
 						if fn := sel.Obj().(*types.Func); fn.Pkg() != nil && fn.Pkg().Path() == "sync" && (isLock(fn.Name()) || fn.Name() == "TryLock" || fn.Name() == "TryRLock") {
-							out = append(out, mutexCall{method: fn.Name(), expr: types.ExprString(n)})
+							mc := mutexCall{method: fn.Name(), expr: types.ExprString(n)}
+							out = append(out, heldSection{mutexCall: mc, at: n.Pos()})
 						}
 					}
 					return true
@@ -286,12 +300,12 @@ func (p *Program) heldSections() []mutexCall {
 						}
 					}
 					if !unlocked || p.bypasses(info, section, mc.expr, false, false) {
-						out = append(out, mc) // still locked on return
+						out = append(out, heldSection{mutexCall: mc, at: mc.call.Pos()}) // still locked on return
 						continue
 					}
 					for _, t := range section {
 						if _, ok := p.blocksAt(info, t); ok {
-							out = append(out, mc)
+							out = append(out, heldSection{mc, mc.call.Pos(), t, info})
 							break
 						}
 					}
@@ -505,39 +519,59 @@ func (p *Program) escapingMutexes() map[types.Object]bool {
 // findWaitLocks marks the Lock calls that may have to wait, and reports
 // whether it marked any new ones.
 func (p *Program) findWaitLocks() bool {
+	return p.markWaitLocks(func(ast.Node, *heldSection) {})
+}
+
+// markWaitLocks is findWaitLocks, and passes mark each Lock call and method
+// value it marks and a critical section that it may have to wait for.
+func (p *Program) markWaitLocks(mark func(ast.Node, *heldSection)) bool {
 	if p.escMutexes == nil {
 		p.escMutexes = p.escapingMutexes()
 	}
-	held, indirect := map[types.Object]bool{}, false
-	for _, mc := range p.heldSections() {
-		if mc.direct() {
-			held[mc.key] = true
-		} else {
-			indirect = true
+	var (
+		held     = map[types.Object]*heldSection{} // H
+		indirect *heldSection                      // U
+		heldEsc  *heldSection                      // of H and E
+	)
+	sections := p.heldSections()
+	for i := range sections {
+		s := &sections[i]
+		if !s.direct() {
+			indirect = cmp.Or(indirect, s)
+			continue
+		}
+		held[s.key] = cmp.Or(held[s.key], s)
+		if p.escMutexes[s.key] {
+			heldEsc = cmp.Or(heldEsc, s)
 		}
 	}
-	heldEsc := false
-	for k := range held {
-		if p.escMutexes[k] {
-			heldEsc = true
+	waitsFor := func(mc mutexCall) *heldSection {
+		if !mc.direct() {
+			return cmp.Or(indirect, heldEsc)
 		}
-	}
-	wait := func(mc mutexCall) bool {
-		if mc.direct() {
-			return held[mc.key] || (indirect && p.escMutexes[mc.key])
+		if s := held[mc.key]; s != nil || !p.escMutexes[mc.key] {
+			return s
 		}
-		return indirect || heldEsc
+		return indirect
 	}
 	changed := false
 	for _, mc := range p.lockCalls {
-		if mc.slow != nil && p.waitLocks[mc.call] == nil && wait(mc) {
+		if mc.slow == nil || p.waitLocks[mc.call] != nil {
+			continue
+		}
+		if s := waitsFor(mc); s != nil {
 			p.waitLocks[mc.call] = mc.slow
+			mark(mc.call, s)
 			changed = true
 		}
 	}
 	for _, lv := range p.lockVals {
-		if p.waitLockVals[lv.sel] == nil && wait(lv.mc) {
+		if p.waitLockVals[lv.sel] != nil {
+			continue
+		}
+		if s := waitsFor(lv.mc); s != nil {
 			p.waitLockVals[lv.sel] = lv.mc.slow
+			mark(lv.sel, s)
 			changed = true
 		}
 	}

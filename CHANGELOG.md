@@ -65,6 +65,7 @@ Changes on `main` since v0.0.1-beta.9: [v0.0.1-beta.9...main](https://github.com
   - A variable, unexported struct field, parameter or result of interface type that only holds values of known types, never has its address taken, and receives every value from an assignment, a composite literal, an argument or a return, calls only the methods of those types (`internal/lower/ifacevars.go`). One `io.Reader` whose `Read` waits made every `Read` through an `io.Reader` block. Through `crypto/rand.Reader`, `crypto/rand.Read` became async. Through the decoder's reader, which the same generic code reaches, `json.Encoder.Encode` became async too. Engines that read only `inputString` and `inputBytes` in the patched `regexp` are now synchronous themselves, with no `$sync` clones.
   - A function variable may get its values from a call of a declared function whose function results are known, as `var copyenv = sync.OnceFunc(f)` does. A blocking `func()` elsewhere in a program made `os.Getenv` async through `syscall`'s `copyenv`, and with it `fmt`, `regexp` and `encoding/json` through `sync.Pool`s whose `New` called it.
   - Some function values are only stored in function variables with known values, and those variables are only called, stored in other such variables or compared with nil. These values no longer count for calls of unknown function values of the same signature: a blocking `func(string) string` in a package variable does not make a call through a `[]func(string) string` async.
+  - The functions that a call passes as arguments no longer count when the call is in a function literal of a function that never runs. `sync.Once.Do` could be async in a program that does not use `sync.OnceFunc`, whose result calls it.
   - What JavaScript gives Go stays unknown: the arguments of the functions and methods JavaScript calls, those of an entry and the methods of the handles it gets, and the function values Go gives JavaScript, as results of these or arguments of a `//goesm:import`, which JavaScript may pass back (`test/js/poc.test.mjs`).
 
 ### Fixes
@@ -84,6 +85,7 @@ Changes on `main` since v0.0.1-beta.9: [v0.0.1-beta.9...main](https://github.com
   - A function declared without a body and a one-argument `//go:linkname` pulls the function another package pushes to its symbol, as it does with two arguments: `crypto/internal/fips140hash.Unwrap`, which `hmac.New` and `hkdf.Key` call, panicked with `crypto/sha3` hashes.
   - `chacha20poly1305` (`crypto/hpke`'s ChaCha20-Poly1305, `crypto/tls`) panicked with "invalid buffer overlap of output and input": the vendored `alias.AnyOverlap` compared addresses from `reflect.Value.Pointer`, so every pair of slices overlapped. It compares backing arrays and offsets, like `crypto/internal/fips140/alias`.
 - The initializer of an unused package variable is no longer left out when it changes a variable without pointers in it through its address, `var _ = add(&total)` where `add` writes `*p`, or an array through a slice of it.
+- A package variable whose initializer passes a function literal that waits is initialized before the program goes on, also when the declaration before it in the file is a function that nothing calls. goesm took the literal for a part of that function, which never runs, and did not await it (`testdata/programs/asyncflows/atinit`).
 
 ### JS calling ABI
 
@@ -91,7 +93,7 @@ Changes on `main` since v0.0.1-beta.9: [v0.0.1-beta.9...main](https://github.com
 
 ### Tools
 
-- `goesm emit-ts -blocking` writes `<package>.blocking.json` next to each built package's module: the package's functions and function literals that block, each with the chain of calls down to the operation that waits, through the calls of interface methods, function values and function parameters, naming a method or function that blocks among those each such call may reach ([docs/js-exports.md](docs/js-exports.md#functions-that-block)).
+- `goesm emit-ts -blocking` writes `<package>.blocking.json` next to each built package's module: the package's functions and function literals that block, each with the shortest chain of calls down to an operation that waits, through the calls of interface methods, function values and function parameters, naming a method or function that blocks among those each such call may reach, and from a `Lock` that waits to what blocks while the mutex is held ([docs/js-exports.md](docs/js-exports.md#functions-that-block)).
 - The TS→Go source maps of `goesm emit-ts` (inline and in `<module>.ts.map`) name the `.go` files relative to the module's directory instead of by absolute path, so that they work where the tree is moved or published.
 
 ## v0.0.1-beta.9
