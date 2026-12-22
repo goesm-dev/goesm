@@ -1,5 +1,6 @@
 The module of a //goesm:import directive is evaluated when the package is
-initialized, by both pages, and each page imports the names it uses.
+initialized, by both pages, and each page imports the names it uses. What
+initializes a variable is read then too, as the module may assign it again.
 entries: app/one app/two
 
 -- in/app/lib.ts --
@@ -45,8 +46,11 @@ async function Two(): Promise<any> {
 export { Two };
 -- out/app/lib.ts --
 // goesm header
-import "/src/app/format.ts";
+import * as $jsabi from "../@goesm/runtime/jsabi.ts";
+import $js1, { format as $js2 } from "/src/app/format.ts";
 import "chart.js";
+let version: string = /* @__PURE__ */ (() => $jsabi.jsString($js1))();
+export { version as $_version };
 -- out/app/lib$1.ts --
 // goesm header
 import * as $js3 from "chart.js";
@@ -63,7 +67,7 @@ export { Chart, PDF };
 // goesm header
 import * as $jsabi from "../@goesm/runtime/jsabi.ts";
 import $js1, { format as $js2 } from "/src/app/format.ts";
-let version: string = /* @__PURE__ */ (() => $jsabi.jsString($js1))();
+import { $_version as version } from "./lib.ts";
 function Format(n: number): string {
   return $jsabi.jsString((0, $js2)(n));
 }

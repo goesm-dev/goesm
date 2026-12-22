@@ -428,9 +428,9 @@ var (
 // movable reports whether the initializer of s gives the same value
 // whenever it is evaluated, so that it can be evaluated when a part that
 // uses it is loaded: a literal or a composite one, a function, a type, an
-// error made by errors.New, a value imported from JavaScript. One that
-// calls other Go functions or reads variables that change stays with the
-// initialization of the package.
+// error made by errors.New. One that calls other Go functions, or reads a
+// variable that changes or an export of a JavaScript module, which may
+// change too, stays with the initialization of the package.
 func (m *module) movable(s *stmt) bool {
 	if s.init == 0 || s.defines || s.generic || !strings.Contains(m.src[m.toks[s.init-1].end:m.toks[s.init].start], "@__PURE__") {
 		return true // a literal, or a function that is not called
@@ -464,7 +464,7 @@ func (m *module) movable(s *stmt) bool {
 			if prev == "." || prev == "?." {
 				continue
 			}
-			if n == "await" || n == "$natives" {
+			if n == "await" || n == "$natives" || slices.ContainsFunc(m.imports, func(d *importDecl) bool { return d.js && slices.Contains(d.locals, n) }) {
 				return false
 			}
 			to, first := m.names[n], i

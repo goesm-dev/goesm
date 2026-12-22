@@ -136,7 +136,7 @@ let list: $rt.S<number> = /* @__PURE__ */ (() => $rt.sliceLit<number>([1, 2, (3 
 let nested: $rt.S<any> = /* @__PURE__ */ (() => $rt.sliceLit<any>([new T(1), new q.T($rt.noElems, "x", -1)]))();
 let table: $rt.M<string, any> = /* @__PURE__ */ (() => $rt.mapLit($rt.tString, ["a", (x: any): any => f(x), "b", async (): Promise<void> => { await f(1); }, "c", 3]))();
 let failure: any = /* @__PURE__ */ (() => errors.New("it failed"))();
-let imported: string = /* @__PURE__ */ (() => $jsabi.jsString($js1))();
+let callsImport: any = /* @__PURE__ */ (() => $rt.cell((x: any): any => $js1(x)))();
 let same: $rt.S<number> = /* @__PURE__ */ (() => list)();
 let cast: any = /* @__PURE__ */ (() => $rt.sliceLit<any>([list as any, (list as any), q.Const as any]))();
 let boxed: any = /* @__PURE__ */ (() => $rt.cell(list))();
@@ -153,6 +153,7 @@ let fixedVariable: number = /* @__PURE__ */ (() => count)();
 let fixedOther: number = /* @__PURE__ */ (() => q.Count)();
 let fixedCopy: any = /* @__PURE__ */ (() => $rt.stringToBytes(text))();
 let fixedNative: any = /* @__PURE__ */ (() => $natives.now)();
+let fixedImport: string = /* @__PURE__ */ (() => $jsabi.jsString($js1))();
 let fixedLater: any = /* @__PURE__ */ (() => handler)();
 let fixedEffect: number = f(2);
 const $z1 = () => 0;
