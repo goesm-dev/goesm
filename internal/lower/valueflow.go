@@ -526,6 +526,11 @@ type entryABI struct {
 	// runtime/src/jsabi.ts): it stores them in one without a conversion in
 	// Go.
 	boxes []types.Type
+	// gives are the function types whose values JavaScript gets, and may
+	// call. If givesAny is set, it gets values of an empty interface type,
+	// which may be functions of any type.
+	gives    []types.Type
+	givesAny bool
 }
 
 // findABI sets p.abi.
@@ -592,10 +597,14 @@ func (p *Program) findABI() {
 				}
 			}
 		case *types.Signature:
+			if !in {
+				abi.gives = append(abi.gives, t)
+			}
 			// A function JavaScript gives Go takes what Go passes it.
 			walkSig(u, !in)
 		case *types.Interface:
 			takesIface = takesIface || in && !isErrorType(t)
+			abi.givesAny = abi.givesAny || !in && u.NumMethods() == 0
 		}
 	}
 	for _, pkg := range p.Pkgs {
