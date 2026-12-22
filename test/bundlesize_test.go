@@ -24,6 +24,9 @@ func TestBundleSize(t *testing.T) {
 		// 363 KB when unicode's tables and every type were kept, 29 KB
 		// with CaseRanges, which the engine's case mapping does without.
 		{"./upper", 20_000},
+		// 71 KB with unicode's tables of categories and cases, which the
+		// engine's character classes and case mapping do without.
+		{"./words", 28_000},
 		// 133 KB; 36 KB with slices' pdqsortOrdered, which sort.Ints of
 		// a []int does without.
 		{"./sorted", 28_000},
