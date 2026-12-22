@@ -422,7 +422,12 @@ func (fe *funcEmitter) assign(s *ast.AssignStmt) {
 		op := opAssign[s.Tok]
 		t := fe.info.TypeOf(s.Lhs[0])
 		var val string
-		if op == token.SHL || op == token.SHR {
+		if fe.pe.pairs[s.Lhs[0]] {
+			g := &pairGen{fe: fe}
+			hi, lo := g.fromBig(lv.get)
+			hi, lo = g.operate(s.Tok, hi, lo, s.Rhs[0], t, "")
+			val = wrapPre2(g, fe.materialize(hi, lo, t))
+		} else if op == token.SHL || op == token.SHR {
 			val = fe.shift(op, lv.get, fe.shiftCount(s.Rhs[0]), t)
 		} else {
 			val = fe.arith(op, lv.get, fe.valueOf(s.Rhs[0], t), t)

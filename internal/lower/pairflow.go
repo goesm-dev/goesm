@@ -29,6 +29,7 @@ import (
 // machine integers as long as the BigInts stay in local variables.
 const (
 	costBigOp   = 12 // an operator on BigInts, with the truncation to 64 bits
+	costBigShl  = 18 // a shift by a variable count, a call
 	costBigDiv  = 25
 	costBigCmp  = 5
 	costBigNum  = 10 // between a BigInt and a number
@@ -290,7 +291,8 @@ func (f *pairFlow) node(e ast.Expr) int {
 		case token.QUO, token.REM:
 			return f.op(e, costBigDiv, costDiv, x.X, x.Y)
 		case token.SHL, token.SHR:
-			return f.op(e, costBigOp, f.shiftCost(x.Y), x.X)
+			big, pair := f.shiftCost(x.Y)
+			return f.op(e, big, pair, x.X)
 		}
 	case *ast.CallExpr:
 		switch pairCall(f.info, x) {
@@ -322,11 +324,13 @@ func intKindSigned(t types.Type) bool {
 	return ii.signed
 }
 
-func (f *pairFlow) shiftCost(count ast.Expr) int {
+// shiftCost returns the costs of a shift by count on a BigInt and on
+// halves.
+func (f *pairFlow) shiftCost(count ast.Expr) (big, pair int) {
 	if f.info.Types[count].Value != nil {
-		return costOp
+		return costBigOp, costOp
 	}
-	return 2 * costOp
+	return costBigShl, 2 * costOp
 }
 
 func (f *pairFlow) varOf(id *ast.Ident) *types.Var {
@@ -514,19 +518,25 @@ func (f *pairFlow) loop(body func()) {
 
 // opAssign adds the assignment x op= y.
 func (f *pairFlow) opAssign(n *ast.AssignStmt) {
-	id, ok := unparen(n.Lhs[0]).(*ast.Ident)
-	if !ok {
+	lhs, y, op := n.Lhs[0], n.Rhs[0], opAssign[n.Tok]
+	if !f.is64(lhs) {
 		return
 	}
-	v := f.varOf(id)
-	if v == nil || !f.cands[v] {
-		return
+	var x int
+	if v := f.target(lhs); v != nil {
+		x = f.varNode(v)
+		f.used[unparen(lhs)] = true
+	} else {
+		// An operator on a BigInt from memory, whose result goes there.
+		x = f.op(lhs, 0, 0)
+		f.flow(noPair, x)
+		f.flow(x, noPair)
 	}
-	x, y, op := f.varNode(v), n.Rhs[0], opAssign[n.Tok]
-	f.used[n.Lhs[0]], f.used[id] = true, true
+	f.used[lhs] = true
 	switch op {
 	case token.SHL, token.SHR:
-		f.cost(x, costBigOp, f.shiftCost(y))
+		big, pair := f.shiftCost(y)
+		f.cost(x, big, pair)
 		return
 	case token.MUL:
 		f.cost(x, costBigOp, costMul)
