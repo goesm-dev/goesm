@@ -1,0 +1,92 @@
+Entry app/one is a package that app/two imports, for JavaScript and for Go
+code. What app/two uses of it is one part and the rest another, and its own
+module exports both.
+entries: app/one app/two
+
+-- in/app/one.ts --
+// goesm header
+import * as $rt from "../@goesm/runtime/index.ts";
+import * as $jsabi from "../@goesm/runtime/jsabi.ts";
+let total: number = 0;
+let last: number = 0;
+function Add(n: number): number {
+  total = (total + n);
+  return total;
+}
+function $Add$js1(a0: number): number {
+  try {
+    return Add(a0);
+  } catch (e) {
+    throw $rt.toPanic(e);
+  }
+}
+function Swap(): void {
+  [total, last] = [last, total];
+}
+function $Swap$js2(): void {
+  Swap();
+}
+function reset(): void {
+  last = 0;
+}
+reset();
+const $goesm = { path: "app/one", funcs: { Add: { fn: Add, async: false }, Swap: { fn: Swap, async: false } } };
+export { Add as "Add$go", $Add$js1 as "Add", Swap as "Swap$go", $Swap$js2 as "Swap", $goesm };
+-- in/app/two.ts --
+// goesm header
+import * as $rt from "../@goesm/runtime/index.ts";
+import "./one.ts";
+import * as one from "./one.ts";
+function Twice(n: number): number {
+  one.Add$go(n);
+  return one.Add$go(n);
+}
+const $goesm = { path: "app/two", funcs: { Twice: { fn: Twice, async: false } } };
+export { Twice as "Twice$go", Twice, $goesm };
+-- out/app/one.ts --
+// goesm header
+import "./one$1.ts";
+export { "Add$go", "Swap$go" } from "./one$1.ts";
+export { "Add", "Swap", $goesm } from "./one$2.ts";
+-- out/app/one$1.ts --
+// goesm header
+let total: number = 0;
+let last: number = 0;
+function Add(n: number): number {
+  total = (total + n);
+  return total;
+}
+function Swap(): void {
+  [total, last] = [last, total];
+}
+function reset(): void {
+  last = 0;
+}
+reset();
+export { Add as "Add$go", Swap as "Swap$go", Add as $_Add, Swap as $_Swap };
+-- out/app/one$2.ts --
+// goesm header
+import * as $rt from "../@goesm/runtime/index.ts";
+import { $_Add as Add, $_Swap as Swap } from "./one$1.ts";
+function $Add$js1(a0: number): number {
+  try {
+    return Add(a0);
+  } catch (e) {
+    throw $rt.toPanic(e);
+  }
+}
+function $Swap$js2(): void {
+  Swap();
+}
+const $goesm = { path: "app/one", funcs: { Add: { fn: Add, async: false }, Swap: { fn: Swap, async: false } } };
+export { $Add$js1 as "Add", $Swap$js2 as "Swap", $goesm };
+-- out/app/two.ts --
+// goesm header
+import "./one$1.ts";
+import * as one$1 from "./one$1.ts";
+function Twice(n: number): number {
+  one$1.Add$go(n);
+  return one$1.Add$go(n);
+}
+const $goesm = { path: "app/two", funcs: { Twice: { fn: Twice, async: false } } };
+export { Twice as "Twice$go", Twice, $goesm };

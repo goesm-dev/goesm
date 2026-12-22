@@ -12,8 +12,8 @@ func TestRelSpecifier(t *testing.T) {
 		{"a/b", "a/b/c.ts", "./b/c.ts"},
 		{"a/b/c", "a/b.ts", "../b.ts"},
 	} {
-		if got := relSpecifier(c[0], c[1]); got != c[2] {
-			t.Errorf("relSpecifier(%q, %q) = %q, want %q", c[0], c[1], got, c[2])
+		if got := RelSpecifier(c[0], c[1]); got != c[2] {
+			t.Errorf("RelSpecifier(%q, %q) = %q, want %q", c[0], c[1], got, c[2])
 		}
 	}
 }

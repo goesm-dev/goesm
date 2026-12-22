@@ -10,6 +10,7 @@ v0.0.1-beta.9 以降に `main` に入った変更です。差分は [v0.0.1-beta
 
 ### バンドルサイズ
 
+- `goesm emit-ts -parts dir` で、コマンドラインに並べたパッケージの間で分けたモジュールも書き出せるようになりました (`internal/parts`)。各ページが 1 つのプログラムのエントリーになっているアプリのためのものです。バンドラーは 1 つのモジュールを 1 つのチャンクに入れ、goesm は Go のパッケージごとに 1 つのモジュールを書き出すので、これまでは各ページが、共有するパッケージ (標準ライブラリも含む) のうちほかのページだけが使うコードまで読み込んでいました。`-parts` のツリーでは、同じページが使うものを 1 つのモジュールにまとめます。1 つのパッケージを共有する 3 ページのアプリで測ると、価格を合計するページが読み込む minify 後の JavaScript は 365 KB から 189 KB (gzip で 107 KB から 58 KB) になりました。注文を検索するページと集計するページはプログラムのほとんどを使うので、チャンクが 1 つ増えた分だけ 1 % (gzip で 3 %) 大きくなりました。
 - reflection に渡ることのない値の method を残さなくなりました。`http.Get` は `big.Int` と X.509 の書式化がなくなり、minify 後 564 KB から 425 KB (gzip で 160 KB から 122 KB、`TestBundleSize/httpget`)、1 つの Connect サービスのクライアントは 1.72 MB から 1.60 MB (424 KB から 390 KB、`TestUseCaseWebClient`)、`html/template` を描画するパッケージは 866 KB から 723 KB (240 KB から 202 KB、`testdata/usecases/ssr`) になりました。fmt と encoding/json は値の中で見つけたものの method を呼びます。これまでは、どれかの interface 値に入る型のすべてを、そこで見つかるかもしれない型とみなしていました。
   - fmt と encoding/json は、`reflect.ValueOf` と同じく値を `any` で受け取ります。そこで reflection が届くのは、`any` に変換する型、値が直接またはほかの interface 型を通して `any` に変換されるか型アサーションされる interface 型に変換する型、それらの値が持つものだけになりました (`internal/lower/storedflow.go`)。`net/http` は `*Transport` を `RoundTripper` に入れ、それを `any` に変換するコードはないので、fmt が TLS の設定の証明書に行き着くことはありません。
   - ジェネリック関数が interface 値に入れる型は、到達できるコードが渡す型引数について、その関数が変換する型です。これまでは、使われない変数や型の宣言にあるものも含めて、すべての型引数を interface 値に入る型とみなしていました。

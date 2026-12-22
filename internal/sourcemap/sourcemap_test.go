@@ -102,3 +102,47 @@ func TestReplaceInlineKeepsOther(t *testing.T) {
 		t.Errorf("ReplaceInline(map only) = %q, want %q", got, want)
 	}
 }
+
+// TestParse checks that Parse reads a map back and Shift moves it.
+func TestParse(t *testing.T) {
+	b := NewBuilder()
+	a := b.AddSource("a.go", "package a\n")
+	c := b.AddSource("c.go", "package c\n\nvar s = \"あ𠮷\"\n")
+	b.Add(Mapping{GenLine: 0, GenCol: 4, Source: c, SrcLine: 2, SrcCol: 8})
+	b.Add(Mapping{GenLine: 3, GenCol: 0, Source: a, SrcLine: 0, SrcCol: 0})
+	b.Add(Mapping{GenLine: 3, GenCol: 1000, Source: c, SrcLine: 1000000, SrcCol: 17})
+	data := b.JSON("x.ts")
+	got, err := Parse(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if again := got.JSON("x.ts"); string(again) != string(data) {
+		t.Errorf("read back as\n%s\nwant\n%s", again, data)
+	}
+	if name, content := got.Source(got.Mappings[0].Source); name != "c.go" || !strings.HasPrefix(content, "package c") {
+		t.Errorf("source %s: %q", name, content)
+	}
+	got.Shift(2)
+	if m := got.Mappings; m[0].GenLine != 2 || m[2].GenLine != 5 || m[2].GenCol != 1000 || m[2].SrcLine != 1000000 {
+		t.Errorf("shifted: %+v", m)
+	}
+	for _, bad := range []string{`{`, `{"sources":["a.go"],"sourcesContent":[],"mappings":""}`, `{"mappings":"AA"}`, `{"mappings":"A?AA"}`} {
+		if _, err := Parse([]byte(bad)); err == nil {
+			t.Errorf("no error for %s", bad)
+		}
+	}
+}
+
+// TestCutInline checks that CutInline takes away the map at the end alone.
+func TestCutInline(t *testing.T) {
+	inline := NewBuilder().InlineComment("x.ts")
+	for ts, want := range map[string]string{
+		"export {};\n" + inline:            "export {};\n",
+		"export {};\n":                     "export {};\n",
+		"export {};\n" + inline + "f();\n": "export {};\n" + inline + "f();\n",
+	} {
+		if got := CutInline(ts); got != want {
+			t.Errorf("CutInline(%q) = %q, want %q", ts, got, want)
+		}
+	}
+}

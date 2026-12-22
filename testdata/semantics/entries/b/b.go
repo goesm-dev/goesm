@@ -57,3 +57,5 @@ func Summed() int {
 // Key takes a handle of entry a's type, whose methods b's module gives it
 // once, although *a.Counter appears both here and in Counter.Copy.
 func Key(c *a.Counter) int { return c.N }
+
+func Alone() string { return shared.ForB() }

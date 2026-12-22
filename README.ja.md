@@ -116,6 +116,8 @@ console.log(Result()); // 3
 
 `goesm emit-ts ./cart ./checkout` のように複数のパッケージを渡すと、状態を共有する 1 つのプログラムとしてビルドします ([docs/js-exports.ja.md](docs/js-exports.ja.md))。
 
+それらがアプリの各ページであれば、`-parts <dir>` を付けて、そのディレクトリから import してください。バンドラーは 1 つのモジュールを 1 つのチャンクに入れるので、そのままでは各ページが、共有するパッケージ (`time` でも自分のパッケージでも) のうちほかのページだけが使うコードまで読み込みます。`-parts` のツリーでは、こうしたパッケージを `time.ts`、`time$1.ts` のような複数のモジュールに分け、同じページが使うものを 1 つにまとめるので、各ページは必要なものだけを読み込みます。
+
 ツリーを import するコードを `tsc` で型検査するには `allowImportingTsExtensions` を有効にします。生成される TypeScript と JavaScript は [docs/example-output.ja.md](docs/example-output.ja.md) にあります。
 
 ### `goesm build`: バンドル済みの ES モジュール

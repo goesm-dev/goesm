@@ -1,0 +1,148 @@
+Each two of three pages share something in package app/lib or app/text that
+the third one does not use. A chunk with Small and helper, which it needs,
+would cost pages one and two more than they cost page three: they go to the
+part of what all pages use, and Hit with them, which assigns a variable Small
+reads. Large is too large for that, and Dot stays although it is small, as
+app/text has no part for all pages.
+entries: app/one app/two app/three
+cost: 200
+
+-- in/app/lib.ts --
+// goesm header
+import * as $rt from "../@goesm/runtime/index.ts";
+function helper(s: string): string {
+  return s + "!";
+}
+let hits: number = 0;
+function Hit(): void {
+  hits++;
+}
+function Small(): string {
+  return helper("small " + hits);
+}
+function Large(s: string): string {
+  const a: string = "a long text that the other pages should not have to load only to save page one a chunk, " + s;
+  const b: string = "a long text that the other pages should not have to load only to save page one a chunk, " + a;
+  const c: string = "a long text that the other pages should not have to load only to save page one a chunk, " + b;
+  const d: string = "a long text that the other pages should not have to load only to save page one a chunk, " + c;
+  const e: string = "a long text that the other pages should not have to load only to save page one a chunk, " + d;
+  return e;
+}
+function All(): string {
+  return "all";
+}
+export { Hit, Small, Large, All };
+-- in/app/text.ts --
+// goesm header
+import * as $rt from "../@goesm/runtime/index.ts";
+function Dot(): string {
+  return ".";
+}
+function Dash(): string {
+  return "-";
+}
+export { Dot, Dash };
+-- in/app/one.ts --
+// goesm header
+import * as $rt from "../@goesm/runtime/index.ts";
+import "./lib.ts";
+import "./text.ts";
+import * as lib from "./lib.ts";
+import * as text from "./text.ts";
+function One(): void {
+  lib.Hit();
+  $rt.print(lib.All() + lib.Small() + lib.Large("x") + text.Dash());
+}
+export { One };
+-- in/app/two.ts --
+// goesm header
+import * as $rt from "../@goesm/runtime/index.ts";
+import "./lib.ts";
+import "./text.ts";
+import * as lib from "./lib.ts";
+import * as text from "./text.ts";
+function Two(): void {
+  $rt.print(lib.All() + lib.Small() + text.Dot());
+}
+export { Two };
+-- in/app/three.ts --
+// goesm header
+import * as $rt from "../@goesm/runtime/index.ts";
+import "./lib.ts";
+import "./text.ts";
+import * as lib from "./lib.ts";
+import * as text from "./text.ts";
+function Three(): void {
+  $rt.print(lib.All() + lib.Large("x") + text.Dot() + text.Dash());
+}
+export { Three };
+-- out/app/lib.ts --
+// goesm header
+function helper(s: string): string {
+  return s + "!";
+}
+let hits: number = 0;
+function Hit(): void {
+  hits++;
+}
+function Small(): string {
+  return helper("small " + hits);
+}
+function All(): string {
+  return "all";
+}
+export { Hit, Small, All };
+-- out/app/lib$1.ts --
+// goesm header
+function Large(s: string): string {
+  const a: string = "a long text that the other pages should not have to load only to save page one a chunk, " + s;
+  const b: string = "a long text that the other pages should not have to load only to save page one a chunk, " + a;
+  const c: string = "a long text that the other pages should not have to load only to save page one a chunk, " + b;
+  const d: string = "a long text that the other pages should not have to load only to save page one a chunk, " + c;
+  const e: string = "a long text that the other pages should not have to load only to save page one a chunk, " + d;
+  return e;
+}
+export { Large };
+-- out/app/text.ts --
+// goesm header
+function Dot(): string {
+  return ".";
+}
+export { Dot };
+-- out/app/text$1.ts --
+// goesm header
+function Dash(): string {
+  return "-";
+}
+export { Dash };
+-- out/app/one.ts --
+// goesm header
+import * as $rt from "../@goesm/runtime/index.ts";
+import * as lib from "./lib.ts";
+import * as lib$1 from "./lib$1.ts";
+import * as text$1 from "./text$1.ts";
+function One(): void {
+  lib.Hit();
+  $rt.print(lib.All() + lib.Small() + lib$1.Large("x") + text$1.Dash());
+}
+export { One };
+-- out/app/two.ts --
+// goesm header
+import * as $rt from "../@goesm/runtime/index.ts";
+import * as lib from "./lib.ts";
+import * as text from "./text.ts";
+function Two(): void {
+  $rt.print(lib.All() + lib.Small() + text.Dot());
+}
+export { Two };
+-- out/app/three.ts --
+// goesm header
+import * as $rt from "../@goesm/runtime/index.ts";
+import * as lib from "./lib.ts";
+import * as lib$1 from "./lib$1.ts";
+import * as text from "./text.ts";
+import * as text$1 from "./text$1.ts";
+function Three(): void {
+  $rt.print(lib.All() + lib$1.Large("x") + text.Dot() + text$1.Dash());
+}
+export { Three };

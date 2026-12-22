@@ -192,13 +192,7 @@ func WriteTS(dir string, mods []*lower.Module) error {
 			return err
 		}
 		ts, sm := m.TS, sourcemap.Relocate(m.Map, filepath.Dir(p))
-		ts = sourcemap.ReplaceInline(ts, sm)
-		for _, f := range m.Files {
-			// //goesm:import of a file: relative to where the module is.
-			if old, rel := lower.JSImportSpecifier(p, f); old != "" {
-				ts = strings.ReplaceAll(ts, old, rel)
-			}
-		}
+		ts = lower.RelocateJSImports(sourcemap.ReplaceInline(ts, sm), p, m.Files)
 		if err := os.WriteFile(p, []byte(ts), 0o644); err != nil {
 			return err
 		}

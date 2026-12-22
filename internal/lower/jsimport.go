@@ -180,26 +180,31 @@ func jsStringLit(s string) string {
 	return strings.TrimSuffix(b.String(), "\n")
 }
 
-// JSImportSpecifier is the specifier a module written to file imports the
-// file target with: generated modules import the JS and TS files of
-// //goesm:import directives by absolute path, recorded in Module.Files, and
-// internal/build makes them relative to where it writes the module.
-func JSImportSpecifier(file, target string) (old, new string) {
+// RelocateJSImports returns the TypeScript ts of a module that is written to
+// file with its imports of files relative to it: generated modules import
+// the JS and TS files of //goesm:import directives by absolute path, recorded
+// in Module.Files.
+func RelocateJSImports(ts, file string, files []string) string {
 	file, err := filepath.Abs(file)
 	if err != nil {
-		return "", ""
+		return ts
 	}
-	rel, err := filepath.Rel(filepath.Dir(file), target)
-	if err != nil {
-		return "", ""
+	for _, target := range files {
+		rel, err := filepath.Rel(filepath.Dir(file), target)
+		if err != nil {
+			continue
+		}
+		rel = filepath.ToSlash(rel)
+		if !strings.HasPrefix(rel, "../") {
+			rel = "./" + rel
+		}
+		// Only the specifiers of imports: a string literal in the code that
+		// happens to equal the path stays as it is.
+		for _, around := range [][2]string{{" from ", ";\n"}, {"\nimport ", ";\n"}, {"$m ??= import(", "));\n"}} {
+			ts = strings.ReplaceAll(ts, around[0]+jsStringLit(target)+around[1], around[0]+jsStringLit(rel)+around[1])
+		}
 	}
-	rel = filepath.ToSlash(rel)
-	if !strings.HasPrefix(rel, "../") {
-		rel = "./" + rel
-	}
-	// Only the module specifier of an import declaration: a string literal
-	// in the code that happens to equal the path stays as it is.
-	return " from " + jsStringLit(target) + ";\n", " from " + jsStringLit(rel) + ";\n"
+	return ts
 }
 
 // jsImportBinding returns the module-local name of the export d imports,

@@ -1,0 +1,149 @@
+What runs when a package is initialized stays at the path of the package,
+in the order in which the packages were initialized: the bare imports are
+those of packages that do something. Package app/log is imported for that by
+both pages; app/quiet does nothing, also not after app/late, which it imports
+only to be initialized after it.
+entries: app/one app/two
+after: app/quiet app/late
+after: app/one app/late
+after: app/two app/late
+
+-- in/app/log.ts --
+// goesm header
+import * as $rt from "../@goesm/runtime/index.ts";
+import "./late.ts";
+import * as late from "./late.ts";
+let start: number = 0;
+let level: string = "info";
+let names: $rt.S<string> = /* @__PURE__ */ (() => $rt.sliceLit<string>(["a", "b"]))();
+let copy: $rt.S<string> = /* @__PURE__ */ (() => names)();
+let first: string = /* @__PURE__ */ (() => $rt.index(names, 0))();
+function Start(): number {
+  return start;
+}
+function Level(): string {
+  return level;
+}
+function SetLevel(l: string): void {
+  level = l;
+}
+function Names(): $rt.S<string> {
+  return copy;
+}
+function First(): string {
+  return first;
+}
+start = late.Now();
+export { Start, Level, SetLevel, Names, First };
+-- in/app/late.ts --
+// goesm header
+import * as $rt from "../@goesm/runtime/index.ts";
+let now: number = 0;
+function Now(): number {
+  return now;
+}
+now = await $rt.clock();
+export { Now };
+-- in/app/quiet.ts --
+// goesm header
+import * as $rt from "../@goesm/runtime/index.ts";
+import "./late.ts";
+let Zero: number = 0;
+export { Zero };
+-- in/app/one.ts --
+// goesm header
+import * as $rt from "../@goesm/runtime/index.ts";
+import "./late.ts";
+import "./log.ts";
+import "./quiet.ts";
+import * as log from "./log.ts";
+import * as quiet from "./quiet.ts";
+function One(): number {
+  return log.Start() + quiet.Zero;
+}
+export { One };
+-- in/app/two.ts --
+// goesm header
+import * as $rt from "../@goesm/runtime/index.ts";
+import "./late.ts";
+import "./log.ts";
+import * as log from "./log.ts";
+function Two(): $rt.S<string> {
+  log.SetLevel(log.First());
+  return log.Names();
+}
+export { Two };
+-- out/app/log.ts --
+// goesm header
+import * as $rt from "../@goesm/runtime/index.ts";
+import "./late.ts";
+import * as late from "./late.ts";
+let start: number = 0;
+let names: $rt.S<string> = /* @__PURE__ */ (() => $rt.sliceLit<string>(["a", "b"]))();
+let first: string = /* @__PURE__ */ (() => $rt.index(names, 0))();
+start = late.Now();
+export { first as $_first, names as $_names, start as $_start };
+-- out/app/log$1.ts --
+// goesm header
+import * as $rt from "../@goesm/runtime/index.ts";
+import { $_first as first, $_names as names } from "./log.ts";
+let level: string = "info";
+let copy: $rt.S<string> = /* @__PURE__ */ (() => names)();
+function SetLevel(l: string): void {
+  level = l;
+}
+function Names(): $rt.S<string> {
+  return copy;
+}
+function First(): string {
+  return first;
+}
+export { SetLevel, Names, First, level as $_level };
+-- out/app/log$2.ts --
+// goesm header
+import { $_start as start } from "./log.ts";
+function Start(): number {
+  return start;
+}
+export { Start };
+-- out/app/log$3.ts --
+// goesm header
+import { $_level as level } from "./log$1.ts";
+function Level(): string {
+  return level;
+}
+export { Level };
+-- out/app/late.ts --
+// goesm header
+import * as $rt from "../@goesm/runtime/index.ts";
+let now: number = 0;
+function Now(): number {
+  return now;
+}
+now = await $rt.clock();
+export { Now };
+-- out/app/quiet.ts --
+// goesm header
+let Zero: number = 0;
+export { Zero };
+-- out/app/one.ts --
+// goesm header
+import "./late.ts";
+import "./log.ts";
+import * as log$2 from "./log$2.ts";
+import * as quiet from "./quiet.ts";
+function One(): number {
+  return log$2.Start() + quiet.Zero;
+}
+export { One };
+-- out/app/two.ts --
+// goesm header
+import * as $rt from "../@goesm/runtime/index.ts";
+import "./late.ts";
+import "./log.ts";
+import * as log$1 from "./log$1.ts";
+function Two(): $rt.S<string> {
+  log$1.SetLevel(log$1.First());
+  return log$1.Names();
+}
+export { Two };
