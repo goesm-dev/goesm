@@ -608,3 +608,20 @@ func SplitDefer() []uint64 {
 	}
 	return out
 }
+
+// SplitForInit initializes the variables of a loop in order.
+func SplitForInit() []any {
+	var calls []string
+	next := func(name string, x uint64) uint64 {
+		calls = append(calls, name)
+		return x + uint64(len(calls))
+	}
+	var sum uint64
+	for i, x, s, y := int(next("i", 1)), next("x", 2)*3, strconv.FormatUint(next("s", 3), 2), next("y", 4); i < 6; i, x = i+1, x*x+y {
+		sum = sum*31 + x>>3 + y + uint64(len(s))
+	}
+	for x, _ := next("x2", 5), next("blank", 6); x < 1e6; x = x*x + 1 {
+		sum = sum*31 + x
+	}
+	return []any{sum, calls}
+}

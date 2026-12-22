@@ -997,14 +997,16 @@ func (fe *funcEmitter) forStmt(s *ast.ForStmt, label string) {
 	// Go 1.22+: variables declared by the init statement are per-iteration,
 	// which JS `for (let ...)` provides natively. A boxed loop variable needs
 	// a fresh cell per iteration (copied before the post statement).
-	if as, ok := s.Init.(*ast.AssignStmt); ok && as.Tok == token.DEFINE && perIter && len(as.Lhs) == len(as.Rhs) {
+	if as, ok := s.Init.(*ast.AssignStmt); ok && as.Tok == token.DEFINE && perIter && len(as.Lhs) == len(as.Rhs) && !slices.ContainsFunc(as.Lhs, isBlank) {
 		var decls, renew []string
+		lastSplit := -1
 		for i, l := range as.Lhs {
-			v, _ := fe.info.Defs[l.(*ast.Ident)].(*types.Var)
-			if v == nil {
-				decls = nil
-				break
+			if fe.splitVar(l) != nil {
+				lastSplit = i
 			}
+		}
+		for i, l := range as.Lhs {
+			v := fe.info.Defs[l.(*ast.Ident)].(*types.Var)
 			if fe.isSplit(v) {
 				g := &pairGen{fe: fe}
 				hi, lo := g.value(as.Rhs[i], v.Type())
@@ -1017,6 +1019,9 @@ func (fe *funcEmitter) forStmt(s *ast.ForStmt, label string) {
 				continue
 			}
 			val := fe.initValue(v, as.Rhs[i])
+			if i < lastSplit && !jsLiteral.MatchString(stripMarks(val)) {
+				val = fe.forceTmp(val) // before the temporaries of the halves
+			}
 			n := fe.declare(v)
 			if fe.boxed(v) {
 				decls = append(decls, fmt.Sprintf("%s: $rt.Cell<%s> = $rt.cell(%s)", n, fe.ts(v.Type()), val))
@@ -1028,20 +1033,18 @@ func (fe *funcEmitter) forStmt(s *ast.ForStmt, label string) {
 				}
 			}
 		}
-		if decls != nil {
-			if s.Cond != nil {
-				cond = fe.expr(s.Cond)
-			}
-			posts := renew
-			if s.Post != nil {
-				posts = append(posts, fe.stmtExpr(s.Post))
-			}
-			post = strings.Join(posts, ", ")
-			w.ln("%s%sfor (let %s; %s; %s) {", fe.mark(s), labelPrefix(label), strings.Join(decls, ", "), cond, post)
-			fe.block(s.Body.List)
-			w.ln("}")
-			return
+		if s.Cond != nil {
+			cond = fe.expr(s.Cond)
 		}
+		posts := renew
+		if s.Post != nil {
+			posts = append(posts, fe.stmtExpr(s.Post))
+		}
+		post = strings.Join(posts, ", ")
+		w.ln("%s%sfor (let %s; %s; %s) {", fe.mark(s), labelPrefix(label), strings.Join(decls, ", "), cond, post)
+		fe.block(s.Body.List)
+		w.ln("}")
+		return
 	}
 	if s.Init != nil {
 		w.ln("{")
