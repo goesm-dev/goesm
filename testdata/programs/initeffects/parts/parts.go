@@ -286,3 +286,22 @@ var _u52 = twice(func(g func(), n int) { g() }, func() { note("passed with a num
 var _u53 = func() bool { z, _ := time.LoadLocation("UTC"); *z = *time.FixedZone("Changed", 0); return true }()
 var _u54 = zeroOf(time.FixedZone("", 18000))
 var _u55 = func() bool { *time.FixedZone("", 21600) = *time.FixedZone("Six", 21600); return true }()
+
+// Function values that a callback gets as elements of a slice, or with the
+// type of a type parameter.
+
+func withAll(f func([]func()), gs []func()) bool { f(gs); return true }
+func withFunc[F any](f func(F), g F) bool        { f(g); return true }
+func withResults[F any](f func(F, int), g func() (F, int)) bool {
+	f(g())
+	return true
+}
+func inside[F any](run func(func(func(F))), g F) bool {
+	run(func(k func(F)) { k(g) })
+	return true
+}
+
+var _u56 = withAll(func(gs []func()) { gs[0]() }, []func(){func() { note("element") }})
+var _u57 = withFunc(func(g func()) { g() }, func() { note("type parameter") })
+var _u58 = withResults(func(g func(), n int) { g() }, func() (func(), int) { return func() { note("result") }, 1 })
+var _u59 = inside(func(r func(func(func()))) { r(func(h func()) { h() }) }, func() { note("inside") })

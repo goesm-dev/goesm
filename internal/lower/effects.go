@@ -70,6 +70,7 @@ const (
 	effGlobal                  // what a package-level variable reaches
 	effUnknown                 // anything else
 	effLocal                   // a local variable itself (a store target only)
+	effFuncs                   // no memory: an argument that may be a function (callValue)
 )
 
 type effTarget struct {
@@ -80,6 +81,7 @@ type effTarget struct {
 var (
 	effFreshT   = effTarget{effFresh, nil}
 	effUnknownT = effTarget{effUnknown, nil}
+	effFuncsT   = effTarget{effFuncs, nil}
 )
 
 // join is the class of a value that may come from a or from b.
@@ -1113,9 +1115,10 @@ func (a *effAnalysis) funcValue(info *types.Info, top *effTop, locals map[*types
 // nil.
 func (a *effAnalysis) funcOf(info *types.Info, top *effTop, locals map[*types.Var][]ast.Expr, fun ast.Expr, call *ast.CallExpr) effFunc {
 	fun = ast.Unparen(fun)
+	index := false
 	switch f := fun.(type) {
 	case *ast.IndexExpr:
-		fun = ast.Unparen(f.X)
+		fun, index = ast.Unparen(f.X), true
 	case *ast.IndexListExpr:
 		fun = ast.Unparen(f.X)
 	}
@@ -1129,8 +1132,8 @@ func (a *effAnalysis) funcOf(info *types.Info, top *effTop, locals map[*types.Va
 		case *types.Func:
 			c.fn = obj
 		case *types.Var:
-			if top.addressed[obj] {
-				return c // changed through its address, maybe
+			if top.addressed[obj] || index {
+				return c // changed through its address, maybe, or an element
 			}
 			// A local variable only ever assigned one function literal.
 			if rhs := locals[obj]; len(rhs) == 1 && rhs[0] != nil {
@@ -1903,7 +1906,8 @@ func (b *effBody) call(call *ast.CallExpr) {
 	if c.param != nil {
 		// What it does with its arguments depends on the function the
 		// caller passes: it may write the memory they reach, and call the
-		// function values among them.
+		// function values among them. A value of a type parameter may be
+		// one, which only the caller knows.
 		var passed []effTarget
 		for _, e := range call.Args {
 			t := info.TypeOf(e)
@@ -1916,7 +1920,12 @@ func (b *effBody) call(call *ast.CallExpr) {
 					if isFuncType(v.Type()) {
 						s.taint(func() string { return "call of a function value a call returned at " + b.where(pos) })
 					}
+					if isTypeParam(v.Type()) {
+						passed = append(passed, effFuncsT)
+					}
 				}
+			} else if isTypeParam(t) {
+				passed = append(passed, effFuncsT)
 			}
 			if hasPointers(t) {
 				passed = append(passed, b.class(e))
@@ -2048,9 +2057,14 @@ func (b *effBody) callValue(e ast.Expr, passed []effTarget, pos token.Pos) {
 		}
 	}
 	for v, ps := range cs.calls {
-		// A function value it is passed: its caller accounts for that.
-		if !slices.Contains(c.node.params, v) {
+		switch {
+		case !slices.Contains(c.node.params, v):
 			s.callsParam(v, slices.Collect(maps.Keys(ps)))
+		case ps[effFuncsT] || slices.Contains(passed, effFuncsT):
+			// It calls a function value it is passed. The code that passes
+			// one accounts for that (call) where its type there is a
+			// function type, not where it is a type parameter.
+			s.taint(func() string { return "call of a value of a type parameter at " + b.where(pos) })
 		}
 	}
 }
