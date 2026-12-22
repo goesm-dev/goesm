@@ -318,23 +318,51 @@ export function appendIn1<T = any>(s: S<T>, v: T, zero: () => T, own: boolean): 
   return append1(s, v, zero);
 }
 
-// appendIn is appendIn1 for several elements.
-export function appendIn<T = any>(s: S<T>, vals: T[], zero: () => T, own: boolean): S<T> {
-  if (own && s !== null && s.$length + vals.length <= s.$capacity) {
+// sliceIn is x = x[lo:hi] for a variable x that may own its header, as
+// appendIn1 is x = append(x, v).
+export function sliceIn<T = any>(s: S<T>, lo: number | undefined, hi: number | undefined, own: boolean): S<T> {
+  if (own && s !== null) {
+    const l = lo ?? 0, h = hi ?? s.$length;
+    if (l >= 0 && l <= h && h <= s.$length) {
+      s.$offset += l;
+      s.$length = h - l;
+      s.$capacity -= l;
+      return s;
+    }
+  }
+  return slice(s, lo, hi);
+}
+
+// appendNewIn1 is appendIn1 for a value made for the call alone, as
+// appendNew1 is append1.
+export function appendNewIn1<T = any>(s: S<T>, v: T, zero: () => T, own: boolean, et: Type): Slice<T> {
+  if (own && s !== null && s.$length < s.$capacity) {
+    const j = s.$offset + s.$length++;
+    const o = s.$array[j];
+    if (o !== undefined && isAggregate(et)) assign(et, o, v);
+    else s.$array[j] = v;
+    return s;
+  }
+  return appendNew1(s, v, zero, et);
+}
+
+// appendIn is appendIn1 for several elements; et as in append.
+export function appendIn<T = any>(s: S<T>, vals: T[], zero: () => T, own: boolean, et?: Type): S<T> {
+  if (own && s !== null && s.$length + vals.length <= s.$capacity && (et === undefined || !isAggregate(et))) {
     const a = s.$array, j = s.$offset + s.$length;
     for (let i = 0; i < vals.length; i++) a[j + i] = vals[i];
     s.$length += vals.length;
     return s;
   }
-  return fresh(append(s, vals, zero), s);
+  return fresh(append(s, vals, zero, et), s);
 }
 
 // appendSliceIn is appendIn1 for append(x, src...).
 export function appendSliceIn<T = any>(dst: S<T>, src: S<T>, zero: () => T, own: boolean): S<T> {
   if (own && dst !== null && src !== null && dst.$length + src.$length <= dst.$capacity) {
-    const n = dst.$length;
-    dst.$length = n + src.$length;
-    copyInto(dst.$array, dst.$offset + n, src.$array, src.$offset, src.$length);
+    const n = dst.$length, m = src.$length; // src may be dst
+    dst.$length = n + m;
+    copyInto(dst.$array, dst.$offset + n, src.$array, src.$offset, m);
     return dst;
   }
   return fresh(appendSlice(dst, src, zero), dst);
