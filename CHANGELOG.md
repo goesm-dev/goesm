@@ -85,6 +85,7 @@ Changes on `main` since v0.0.1-beta.9: [v0.0.1-beta.9...main](https://github.com
   - A function declared without a body and a one-argument `//go:linkname` pulls the function another package pushes to its symbol, as it does with two arguments: `crypto/internal/fips140hash.Unwrap`, which `hmac.New` and `hkdf.Key` call, panicked with `crypto/sha3` hashes.
   - `chacha20poly1305` (`crypto/hpke`'s ChaCha20-Poly1305, `crypto/tls`) panicked with "invalid buffer overlap of output and input": the vendored `alias.AnyOverlap` compared addresses from `reflect.Value.Pointer`, so every pair of slices overlapped. It compares backing arrays and offsets, like `crypto/internal/fips140/alias`.
 - The initializer of an unused package variable is no longer left out when it changes a variable without pointers in it through its address, `var _ = add(&total)` where `add` writes `*p`, or an array through a slice of it.
+- A package variable whose initializer passes a function literal that waits is initialized before the program goes on, also when the declaration before it in the file is a function that nothing calls. goesm took the literal for a part of that function, which never runs, and did not await it (`testdata/programs/asyncflows/atinit`).
 
 ### JS calling ABI
 

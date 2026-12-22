@@ -558,9 +558,9 @@ func (p *Program) analyzeBlocking() {
 	}
 	for _, pkg := range p.Pkgs {
 		info := pkg.TypesInfo
-		for _, f := range pkg.Syntax {
+		inspect := func(d ast.Decl) {
 			var encl *types.Func
-			ast.Inspect(f, func(n ast.Node) bool {
+			ast.Inspect(d, func(n ast.Node) bool {
 				switch n := n.(type) {
 				case *ast.FuncDecl:
 					if n.Body == nil {
@@ -605,6 +605,11 @@ func (p *Program) analyzeBlocking() {
 				}
 				return true
 			})
+		}
+		for _, f := range pkg.Syntax {
+			for _, d := range f.Decls {
+				inspect(d)
+			}
 		}
 	}
 	p.units = units
