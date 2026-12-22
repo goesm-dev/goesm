@@ -1346,9 +1346,13 @@ func (fe *funcEmitter) rangeFunc(s *ast.RangeStmt, label string, sig *types.Sign
 	for i, p := range params {
 		decls = append(decls, p+": "+fe.ts(ptypes[i]))
 	}
-	call := fmt.Sprintf("%s((%s): boolean => {", fe.expr(s.X), strings.Join(decls, ", "))
+	iter := fe.expr(s.X)
+	if isFuncLit(fe.info, s.X) {
+		iter = "(" + iter + ")"
+	}
+	call := fmt.Sprintf("%s((%s): boolean => {", iter, strings.Join(decls, ", "))
 	if async {
-		call = fmt.Sprintf("%s(async (%s): Promise<boolean> => {", fe.expr(s.X), strings.Join(decls, ", "))
+		call = fmt.Sprintf("%s(async (%s): Promise<boolean> => {", iter, strings.Join(decls, ", "))
 	}
 	awaited := async || fe.pe.prog.RangeBlocks(fe.info, s)
 	if awaited {

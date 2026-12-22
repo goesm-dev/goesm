@@ -2,7 +2,8 @@
 // parameters, type switches on a type parameter, promoted fields in
 // composite literals, multi-valued arguments to builtins, assignment order
 // with failing assignments, reflect map iteration, bounds errors and
-// recover only in the deferred function itself.
+// recover only in the deferred function itself, and function literals called
+// through a conversion or ranged over directly.
 package main
 
 import (
@@ -91,7 +92,31 @@ func recovers(f func()) {
 	f()
 }
 
+type handler func(int) string
+
+type seq func(yield func(int) bool)
+
+// calledLiterals calls function literals where the call names them through a
+// conversion or a range clause; some wait for a channel.
+func calledLiterals() {
+	c := make(chan int, 1)
+	fmt.Println(handler(func(n int) string { return fmt.Sprint("called ", n) })(1))
+	fmt.Println((handler)((func(n int) string { c <- n; return fmt.Sprint("waited ", <-c) }))(2))
+	for x := range func(yield func(int) bool) { _ = yield(3) && yield(4) } {
+		fmt.Println("range", x)
+	}
+	for x := range seq(func(yield func(int) bool) { c <- 5; yield(<-c) }) {
+		fmt.Println("range", x)
+	}
+	defer handler(func(n int) string { fmt.Println("deferred", n); return "" })(6)
+	done := make(chan bool)
+	go handler(func(n int) string { fmt.Println("go", n); done <- true; return "" })(7)
+	<-done
+}
+
 func main() {
+	calledLiterals()
+
 	recovers(func() {
 		defer direct()
 		defer viaHelper()
