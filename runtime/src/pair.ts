@@ -143,105 +143,58 @@ export function mulHi(a: number, b: number): number {
 
 const two_32 = 1 / 4294967296;
 
-// The remainder of the last division of divmod.
-let rh = 0, rl = 0;
-
-// divmod divides two uint64, returns the quotient and leaves the remainder
-// in rh and rl.
-function divmod(ah: number, al: number, bh: number, bl: number): number {
-  if ((ah | bh) >>> 0 < 2097152) {
-    // Below 2^53, float64 operations are exact, the quotient rounded down.
-    const a = (ah >>> 0) * 4294967296 + (al >>> 0), b = (bh >>> 0) * 4294967296 + (bl >>> 0);
-    if (b === 0) runtimePanic("integer divide by zero");
-    const q = Math.floor(a / b), r = a - q * b;
-    rh = (r * two_32) | 0;
-    rl = r | 0;
-    return pair((q * two_32) | 0, q | 0);
-  }
-  if (bh === 0) {
-    const b = bl >>> 0;
-    if (b === 0) runtimePanic("integer divide by zero");
-    if (b < 2097152) {
-      // Long division: a remainder below 2^21 and 32 more bits are exact.
-      const a = ah >>> 0, q1 = Math.floor(a / b);
-      const r = (a - q1 * b) * 4294967296 + (al >>> 0), q0 = Math.floor(r / b);
-      rh = 0;
-      rl = (r - q0 * b) | 0;
-      return pair(q1 | 0, q0 | 0);
-    }
-  } else if (bh < 0) {
-    // b >= 2^63: the quotient is 0 or 1.
-    if (ah >>> 0 < bh >>> 0 || ah === bh && al >>> 0 < bl >>> 0) {
-      rh = ah;
-      rl = al;
-      return pair(0, 0);
-    }
-    const l = (al >>> 0) - (bl >>> 0);
-    rl = l | 0;
-    rh = (ah - bh - (l < 0 ? 1 : 0)) | 0;
-    return pair(0, 1);
-  }
-  // b >= 2^21, so the quotient is below 2^43 and the one of the operands
-  // rounded to float64 is off by one at most.
-  let q = Math.floor(((ah >>> 0) * 4294967296 + (al >>> 0)) / ((bh >>> 0) * 4294967296 + (bl >>> 0)));
-  let qh = (q * two_32) | 0, ql = q | 0; // q / 2^32 is exact
-  // r = a - q*b modulo 2^64
-  const ph = (mulHi(ql, bl) + Math.imul(qh, bl) + Math.imul(ql, bh)) | 0, pl = Math.imul(ql, bl);
-  let l = (al >>> 0) - (pl >>> 0);
-  let h = (ah - ph - (l < 0 ? 1 : 0)) | 0;
-  l |= 0;
-  if (h === -1) {
-    // The quotient is one too large: r is 2^64 less a few thousand, while
-    // any other r is below b + 2^13 and b below 2^63.
-    q--;
-    qh = (q * two_32) | 0;
-    ql = q | 0;
-    const s = (l >>> 0) + (bl >>> 0);
-    h = (h + bh + (s > 4294967295 ? 1 : 0)) | 0;
-    l = s | 0;
-  } else if (h >>> 0 > bh >>> 0 || h === bh && l >>> 0 >= bl >>> 0) {
-    q++;
-    qh = (q * two_32) | 0;
-    ql = q | 0;
-    const s = (l >>> 0) - (bl >>> 0);
-    h = (h - bh - (s < 0 ? 1 : 0)) | 0;
-    l = s | 0;
-  }
-  rh = h;
-  rl = l;
-  return pair(qh, ql);
+// float returns a uint64 as a float64, exact below 2^53.
+function float(h: number, l: number): number {
+  return (h >>> 0) * 4294967296 + (l >>> 0);
 }
 
-// The quotients and remainders of operands below 2^31, which most are, take
-// int32 operators. For a divisor of up to 2^30, the quotient computed in
-// float64 is off by one at most as long as it is below 2^52, which the
-// remainder, below 2^31 then, tells.
+// Most divisors are at most 2^30, and most operands below 2^31, whose
+// quotients and remainders take int32 operators. For such a divisor, the
+// quotient computed in float64 is off by one at most as long as it is below
+// 2^52, which the remainder, that is below 2^31 then, tells. From 2^52, the
+// divisor is below 2^12 and long division exact. Operands below 2^53 are
+// float64s, whose quotient rounds down; the others are left to BigInt.
 
 export function pairDivU(ah: number, al: number, bh: number, bl: number): number {
   if (bh === 0 && bl > 0 && bl <= 1073741824) {
     if (ah === 0 && al >= 0) return pair(0, (al / bl) | 0);
-    let q = Math.floor(((ah >>> 0) * 4294967296 + (al >>> 0)) / bl);
+    let q = Math.floor(float(ah, al) / bl);
     if (q < 4503599627370496) {
       const r = (al - Math.imul(q | 0, bl)) | 0;
       if (r < 0) q--;
       else if (r >= bl) q++;
       return pair((q * two_32) | 0, q | 0);
     }
+    const h = Math.floor((ah >>> 0) / bl);
+    return pair(h | 0, Math.floor((((ah >>> 0) - h * bl) * 4294967296 + (al >>> 0)) / bl) | 0);
   }
-  return divmod(ah, al, bh, bl);
+  if ((ah | bh) >>> 0 < 2097152 && (bh | bl) !== 0) {
+    const q = Math.floor(float(ah, al) / float(bh, bl));
+    return pair((q * two_32) | 0, q | 0);
+  }
+  return lo64(pairU64(ah, al) / divisor(bh, bl));
 }
 
 export function pairRemU(ah: number, al: number, bh: number, bl: number): number {
   if (bh === 0 && bl > 0 && bl <= 1073741824) {
     if (ah === 0 && al >= 0) return pair(0, al % bl);
-    const q = ((ah >>> 0) * 4294967296 + (al >>> 0)) / bl;
+    const q = float(ah, al) / bl;
     if (q < 4503599627370496) {
       const r = (al - Math.imul(q | 0, bl)) | 0;
       return pair(0, r < 0 ? (r + bl) | 0 : r >= bl ? (r - bl) | 0 : r);
     }
+    return pair(0, (((ah >>> 0) % bl) * 4294967296 + (al >>> 0)) % bl);
   }
-  divmod(ah, al, bh, bl);
-  return pair(rh, rl);
+  if ((ah | bh) >>> 0 < 2097152 && (bh | bl) !== 0) {
+    const a = float(ah, al), b = float(bh, bl), r = a - Math.floor(a / b) * b;
+    return pair((r * two_32) | 0, r | 0);
+  }
+  return lo64(pairU64(ah, al) % divisor(bh, bl));
+}
+
+function divisor(h: number, l: number): bigint {
+  if ((h | l) === 0) runtimePanic("integer divide by zero");
+  return pairU64(h, l);
 }
 
 // negate returns the pair -x.

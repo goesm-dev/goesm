@@ -23,6 +23,7 @@ var covered = map[string]bool{
 	"async": true, "IsAsync": true, "LitAsync": true, "RangeBodyAsync": true,
 	"syncOnly": true, "SyncOnly": true,
 	"boxed":     true,
+	"hot":       true,
 	"linkPulls": true, "linkProvides": true,
 	"std": true, "Deps": true,
 	"TracksGoroutines": true, "awaitMain": true, "usesPull": true, "StdFixed": true,

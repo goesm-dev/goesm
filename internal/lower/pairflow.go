@@ -39,12 +39,12 @@ const (
 	costDiv     = 10
 	costSplit   = 8  // from a BigInt to halves
 	costJoin    = 14 // from halves to a BigInt
-	costEnter   = 24 // costSplit of a parameter
-	costLeave   = 42 // costJoin of an argument or result: V8 may inline the call
-	costSize    = 2  // the longer code of an operator on halves, wherever it is
+	costEnter   = 36 // costSplit of a parameter
+	costLeave   = 50 // costJoin of an argument or result: V8 may inline the call
+	costSize    = 12 // the longer code of an operator on halves, wherever it is
 
-	loopWeight   = 8 // how much more often a loop's body runs
-	maxLoopDepth = 4
+	loopWeight = 8 // how much more often a loop's body runs
+	maxWeight  = loopWeight * loopWeight * loopWeight * loopWeight * loopWeight
 )
 
 // pairFlow finds the variables and expressions of a function to hold as
@@ -75,13 +75,16 @@ const (
 const free = -1
 
 // split64Vars returns the int64 and uint64 variables of a function to hold
-// as halves, and the operators and conversions to compute on halves. mode is
-// $GOESM_SPLIT64.
-func split64Vars(info *types.Info, recv, params *ast.FieldList, results *ast.FieldList, body *ast.BlockStmt, boxed map[*types.Var]bool, mode string) (map[*types.Var]bool, map[ast.Expr]bool) {
+// as halves, and the operators and conversions to compute on halves. hot says
+// that the function may run many times (hot.go); mode is $GOESM_SPLIT64.
+func split64Vars(info *types.Info, recv, params *ast.FieldList, results *ast.FieldList, body *ast.BlockStmt, boxed map[*types.Var]bool, hot bool, mode string) (map[*types.Var]bool, map[ast.Expr]bool) {
 	if body == nil || mode == "off" || containsGoto(body) {
 		return nil, nil
 	}
 	f := &pairFlow{info: info, cands: map[*types.Var]bool{}, vars: map[*types.Var]int{}, exprs: map[ast.Expr]int{}, used: map[ast.Expr]bool{}, w: 1}
+	if hot {
+		f.w = loopWeight
+	}
 	f.order = []any{nil, nil}
 	f.cut.addNode()
 	f.cut.addNode()
@@ -462,7 +465,11 @@ func (f *pairFlow) walk(n ast.Node) {
 				f.leave(r)
 			}
 		case *ast.FuncLit:
-			f.function(n.Type.Params, n.Type.Results, n.Body)
+			if f.used[n] { // called here
+				f.function(n.Type.Params, n.Type.Results, n.Body)
+			} else {
+				f.loop(func() { f.function(n.Type.Params, n.Type.Results, n.Body) })
+			}
 			return false
 		case *ast.Field, *ast.SelectorExpr:
 			// Names are not values; a selector's X is no 64-bit integer
@@ -508,11 +515,7 @@ func rangeIntVar(info *types.Info, n *ast.RangeStmt, split map[*types.Var]bool) 
 
 func (f *pairFlow) loop(body func()) {
 	w := f.w
-	max := 1
-	for range maxLoopDepth {
-		max *= loopWeight
-	}
-	f.w = min(w*loopWeight, max)
+	f.w = min(w*loopWeight, maxWeight)
 	body()
 	f.w = w
 }
@@ -584,6 +587,9 @@ func (f *pairFlow) expr(e ast.Expr) {
 			}
 		}
 	case *ast.CallExpr:
+		if lit, ok := unparen(e.Fun).(*ast.FuncLit); ok {
+			f.used[lit] = true
+		}
 		if tv, ok := f.info.Types[e.Fun]; ok && tv.IsType() && len(e.Args) == 1 && f.is64(e.Args[0]) && numberConversion(tv.Type) {
 			f.number(e.Args[0])
 			return
