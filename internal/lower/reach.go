@@ -152,7 +152,7 @@ func (p *Program) reach() {
 func (p *Program) reachFrom(leftOut map[string]bool) {
 	p.findStoredMethods()
 	p.calledMethods = map[string][]ifaceMethod{}
-	p.reflectAll, p.reflectNames = false, map[string]bool{}
+	p.liveReflects = &reflectUses{}
 	p.reachedInits = map[*types.Func]bool{}
 	p.effectsOnce.Do(p.findEffects)
 	p.printedMethods = map[*types.Func]bool{}
@@ -163,7 +163,7 @@ func (p *Program) reachFrom(leftOut map[string]bool) {
 	type body struct {
 		node ast.Node
 		info *types.Info
-		pkg  string
+		pkg  *packages.Package
 		sig  *types.Signature // of a function's body
 		lhs  []*types.Var     // of a package variable initializer
 		fn   *types.Func      // whose body it is
@@ -188,7 +188,7 @@ func (p *Program) reachFrom(leftOut map[string]bool) {
 	for _, pkg := range p.Pkgs {
 		root := p.Entries[pkg.PkgPath] || len(p.Entries) == 0 && !p.std[pkg] && !p.Deps[pkg]
 		for _, in := range pkg.TypesInfo.InitOrder {
-			b := body{in.Rhs, pkg.TypesInfo, pkg.PkgPath, nil, in.Lhs, nil}
+			b := body{in.Rhs, pkg.TypesInfo, pkg, nil, in.Lhs, nil}
 			if v := initVar(in); v != nil && p.lazyVars[v] {
 				lazyVars[v] = b
 			} else {
@@ -203,7 +203,7 @@ func (p *Program) reachFrom(leftOut map[string]bool) {
 						continue
 					}
 					fn, _ := pkg.TypesInfo.Defs[d.Name].(*types.Func)
-					b := body{d.Body, pkg.TypesInfo, pkg.PkgPath, nil, nil, fn}
+					b := body{d.Body, pkg.TypesInfo, pkg, nil, nil, fn}
 					if fn != nil {
 						b.sig = fn.Signature()
 					}
@@ -308,34 +308,10 @@ func (p *Program) reachFrom(leftOut map[string]bool) {
 	if p.jsBoundaryIfaces() {
 		runtimeCall()
 	}
-	// Reflection calls methods by name (MethodByName with a name known at
-	// compile time) or any exported method (Method, MethodByName with
-	// another name) of the types stored in interface values, as Go's linker
-	// assumes.
-	reflectCall := func(name string) {
-		if p.reflectAll || p.reflectNames[name] {
-			return
-		}
-		if name == "" {
-			p.reflectAll = true
-		} else {
-			p.reflectNames[name] = true
-		}
-		for n, fns := range byName {
-			if name != "" && n != name {
-				continue
-			}
-			for _, fn := range fns {
-				if fn.Exported() && p.storedMethods[fn] {
-					use(fn)
-				}
-			}
-		}
-	}
 	// The types stored in interface values by reachable code (and what
 	// reflection reaches from them): an interface call reaches only their
 	// methods.
-	stored := p.newIfaceTypes(func(t types.Type, fn *types.Func) {
+	stored := p.newIfaceTypes(p.liveReflects, func(t types.Type, fn *types.Func) {
 		fn = fn.Origin()
 		if p.storedMethods[fn] {
 			return
@@ -399,15 +375,10 @@ func (p *Program) reachFrom(leftOut map[string]bool) {
 		}
 		delete(pendingField, f)
 	}
-	stdField := func(f *types.Var) bool {
-		pkg := p.byTypes[f.Pkg()]
-		return pkg != nil && p.std[pkg]
-	}
 	// Reflection reads a field without a selector, and a function read
 	// that way can be called through reflect.Value.Call, or after a type
 	// assertion of its Interface() to its function type. Once reachable
 	// code can do either, the fields that may be called are live.
-	reflectCalls := false     // reflect.Value.Call or CallSlice
 	var asserted []types.Type // the function types asserted to
 	// An assertion to a type parameter asserts to the function types
 	// instantiations pass as type arguments.
@@ -423,7 +394,7 @@ func (p *Program) reachFrom(leftOut map[string]bool) {
 	}
 	paramAsserted := false
 	callable := func(f *types.Var) bool {
-		if reflectCalls {
+		if p.liveReflects.calls {
 			return true
 		}
 		for _, t := range asserted {
@@ -466,6 +437,27 @@ func (p *Program) reachFrom(leftOut map[string]bool) {
 			recheckFields()
 		}
 	}
+	// Reflection calls methods by name (MethodByName with a name known at
+	// compile time) or any exported method (Method, MethodByName with
+	// another name) of the types stored in interface values, as Go's linker
+	// assumes.
+	refer := func(b body, obj types.Object, name string, known bool) {
+		if b.pkg.PkgPath == "reflect" || !p.liveReflects.refer(p, b.pkg, obj, name, known) {
+			return
+		}
+		stored.recheck()
+		for n, fns := range byName {
+			if !p.liveReflects.lookups.has(n) {
+				continue
+			}
+			for _, fn := range fns {
+				if fn.Exported() && p.storedMethods[fn] {
+					use(fn)
+				}
+			}
+		}
+		recheckFields()
+	}
 	strs := &knownStrings{byTypes: p.byTypes}
 	constPattern := map[*ast.Ident]bool{} // a patternFuncs callee with a pattern known at compile time, without \p
 	knownPattern := map[*ast.Ident]string{}
@@ -498,7 +490,7 @@ func (p *Program) reachFrom(leftOut map[string]bool) {
 				}
 			case *ast.SelectorExpr:
 				if sel, ok := b.info.Selections[n]; ok && sel.Kind() == types.FieldVal && !assigned[n] {
-					liveField(sel.Obj().(*types.Var).Origin())
+					liveField(p.fieldVar(sel.Obj().(*types.Var)))
 				}
 			case *ast.TypeAssertExpr:
 				assertTo(b.info, n.Type)
@@ -507,7 +499,7 @@ func (p *Program) reachFrom(leftOut map[string]bool) {
 					assertTo(b.info, e)
 				}
 			case *ast.Ident:
-				if f := p.funcFieldStores[n]; f != nil && !fieldLive[f] && stdField(f) && !callable(f) {
+				if f := p.funcFieldStores[n]; f != nil && !fieldLive[f] && p.stdField(f) && !callable(f) {
 					if fn, ok := b.info.Uses[n].(*types.Func); ok {
 						pendingField[f] = append(pendingField[f], fn.Origin())
 						return true
@@ -562,6 +554,8 @@ func (p *Program) reachFrom(leftOut map[string]bool) {
 			if inst, ok := b.info.Instances[id]; ok {
 				stored.addInst(inst)
 			}
+			name, known := knownPattern[id]
+			refer(b, b.info.Uses[id], name, known)
 			if v, ok := b.info.Uses[id].(*types.Var); ok && isPkgVar(v) {
 				useVar(v)
 				return true
@@ -570,22 +564,11 @@ func (p *Program) reachFrom(leftOut map[string]bool) {
 			if !ok {
 				return true
 			}
-			if name := fn.FullName(); !reflectCalls && (name == "(reflect.Value).Call" || name == "(reflect.Value).CallSlice") {
-				reflectCalls = true
-				recheckFields()
-			}
-			if b.pkg != "reflect" && (reflectEnum[fn.FullName()] || reflectLike(fn)) && fn.Name() != "NumMethod" {
-				name := ""
-				if s, ok := knownPattern[id]; ok && fn.Name() == "MethodByName" {
-					name = s
-				}
-				reflectCall(name)
-			}
 			// regexp's own calls pass on its callers' patterns.
-			if patternFuncs[fn.FullName()] && !constPattern[id] && b.pkg != "regexp" && b.pkg != "regexp/syntax" {
+			if patternFuncs[fn.FullName()] && !constPattern[id] && b.pkg.PkgPath != "regexp" && b.pkg.PkgPath != "regexp/syntax" {
 				p.unicodeClasses = true
 			}
-			if regexpJSFuncs[fn.FullName()] && b.pkg != "regexp" {
+			if regexpJSFuncs[fn.FullName()] && b.pkg.PkgPath != "regexp" {
 				s, ok := knownPattern[id]
 				if ok {
 					if _, done := p.regexpPatterns[s]; !done {

@@ -88,9 +88,19 @@ type Program struct {
 	// ifaceVars are the interface variables that only hold values of the
 	// types listed (ifacevars.go).
 	ifaceVars map[*types.Var][]types.Type
-	// unnamedFields are the fields of unnamed struct types, by the field
-	// of the first identical type, which ifaceVars has (ifacevars.go).
-	unnamedFields map[*types.Var]*types.Var
+	// fieldVars are the variables that funcVars and ifaceVars have for the
+	// fields of struct types, by the field: the fields of types that
+	// convert into each other share one (valueflow.go).
+	fieldVars map[*types.Var]*types.Var
+	// unseen are the declared functions that a call that does not name them
+	// may call (valueflow.go).
+	unseen map[*types.Func]bool
+	// abi is what the JavaScript ABI can give Go (valueflow.go), reflects
+	// are the uses of reflection of all code, and reflectWalk is what it
+	// gets and gives that way (reflectflow.go).
+	abi         *entryABI
+	reflects    *reflectUses
+	reflectWalk *reflectWalk
 
 	units []*unit
 	// funcValues are the functions that can be called through a function
@@ -112,9 +122,8 @@ type Program struct {
 	msets      typeutil.MethodSetCache
 	// ifaceTypes are the types stored in interface values, with what
 	// reflection reaches from them (findIfaceTypes).
-	ifaceTypes *typeutil.Map
-	ifaceFuncs []types.Type // the function types among them Go code stores
-	boxes      sync.Map     // boxKey -> *boxInfo (box.go)
+	ifaceTypes *ifaceTypes
+	boxes      sync.Map // boxKey -> *boxInfo (box.go)
 	// lockCalls are the program's sync.Mutex, RWMutex and Locker Lock and
 	// RLock calls; waitLocks those lowered to a waiting variant, and
 	// escMutexes the mutexes whose address escapes (lockcheck.go).
@@ -182,12 +191,11 @@ type Program struct {
 	// values (ifaceImpls), the only ones an interface call can reach
 	// (reach.go).
 	storedMethods map[*types.Func]bool
-	// reflectAll is set when reachable code may call any exported method
-	// by reflection (reflect's Method, or MethodByName with a name not
-	// known at compile time); reflectNames are the names reachable code
-	// passes to MethodByName otherwise (reach.go).
-	reflectAll   bool
-	reflectNames map[string]bool
+	// liveReflects are the uses of reflection of reachable code (reach.go):
+	// the methods it may call are those it looks up, any exported one, or
+	// those of the names it passes to MethodByName if they are known at
+	// compile time.
+	liveReflects *reflectUses
 	// reachedInits are the init functions that run: those with effects,
 	// and those that only assign package variables reachable code uses
 	// (reach.go).
@@ -271,114 +279,17 @@ func (p *Program) errorf(pos token.Pos, format string, args ...any) {
 	p.Diags = append(p.Diags, Diagnostic{Pos: p.Fset.Position(pos), Msg: fmt.Sprintf(format, args...)})
 }
 
-// NewProgram analyses the loaded packages (dependencies first). std is the
-// set of standard library packages.
-// SetEntries sets the entry packages (Options.Entries).
+// SetEntries sets the entry packages (Options.Entries), and runs the
+// analyses that depend on them: JavaScript calls the exported functions and
+// methods of an entry with values of its own and functions Go returned to
+// it, and the code reachable from them is what runs.
 func (p *Program) SetEntries(paths []string) {
 	p.Entries = map[string]bool{}
 	for _, e := range paths {
 		p.Entries[e] = true
 	}
-	// JavaScript calls the exported functions of an entry with functions
-	// of its own or functions Go returned to it: their parameters of
-	// function type and the function fields of the structs they take,
-	// which the first analysis took to hold only what Go stores in them
-	// (funcvars.go), hold unknown functions. The same goes for the
-	// parameters of interface type of the functions and methods JavaScript
-	// calls (ifacevars.go), and the function values JavaScript gets from
-	// them may come back to any call of a function value (containedFuncs).
-	if p.entryParamsKnown() || p.entryValuesKnown() {
-		p.analyzeBlocking()
-	}
+	p.analyzeBlocking()
 	p.refineBlocking()
-}
-
-// entryValuesKnown reports whether the first analysis, which had no
-// entries, took a value that JavaScript gives or gets to be known: a
-// parameter of interface type of a function or method JavaScript calls
-// (entryABICalls) with known types (ifaceVars), or a result of function
-// type of one, or an exported package variable of an entry, with known
-// values (funcVars).
-func (p *Program) entryValuesKnown() bool {
-	jsCalls := p.entryABICalls()
-	for _, pkg := range p.Pkgs {
-		for _, f := range pkg.Syntax {
-			for _, d := range f.Decls {
-				switch d := d.(type) {
-				case *ast.FuncDecl:
-					fn, ok := pkg.TypesInfo.Defs[d.Name].(*types.Func)
-					if !ok || !jsCalls[fn] && !(p.Entries[pkg.PkgPath] && fn.Exported()) {
-						continue
-					}
-					params, results := fn.Signature().Params(), fn.Signature().Results()
-					for i := 0; i < params.Len(); i++ {
-						if _, ok := p.ifaceVars[params.At(i)]; ok {
-							return true
-						}
-					}
-					for i := 0; i < results.Len(); i++ {
-						if _, ok := p.funcVars[results.At(i)]; ok {
-							return true
-						}
-					}
-				case *ast.GenDecl:
-					if !p.Entries[pkg.PkgPath] {
-						continue
-					}
-					for _, spec := range d.Specs {
-						vs, ok := spec.(*ast.ValueSpec)
-						if !ok {
-							continue
-						}
-						for _, name := range vs.Names {
-							if v, ok := pkg.TypesInfo.Defs[name].(*types.Var); ok && v.Exported() {
-								if _, ok := p.funcVars[v]; ok {
-									return true
-								}
-							}
-						}
-					}
-				}
-			}
-		}
-	}
-	return false
-}
-
-// entryParamsKnown reports whether a parameter of function type of an
-// exported function of an entry package, or a function field of a struct
-// type its JavaScript ABI carries (entryABIFuncFields), has known values
-// (funcVars).
-func (p *Program) entryParamsKnown() bool {
-	for _, f := range p.entryABIFuncFields() {
-		if _, ok := p.funcVars[f]; ok {
-			return true
-		}
-	}
-	for _, pkg := range p.Pkgs {
-		if !p.Entries[pkg.PkgPath] {
-			continue
-		}
-		for _, f := range pkg.Syntax {
-			for _, d := range f.Decls {
-				fd, ok := d.(*ast.FuncDecl)
-				if !ok || fd.Recv != nil || !fd.Name.IsExported() {
-					continue
-				}
-				fn, ok := pkg.TypesInfo.Defs[fd.Name].(*types.Func)
-				if !ok {
-					continue
-				}
-				params := fn.Signature().Params()
-				for i := 0; i < params.Len(); i++ {
-					if _, ok := p.funcVars[params.At(i)]; ok {
-						return true
-					}
-				}
-			}
-		}
-	}
-	return false
 }
 
 // ImportedEntry reports whether the entry package path is also imported by
@@ -423,6 +334,9 @@ func (p *Program) goMethodSuffix(fn *types.Func) string {
 	return ""
 }
 
+// NewProgram returns the program of the loaded packages (dependencies
+// first). std is the set of standard library packages. SetEntries analyses
+// it.
 func NewProgram(fset *token.FileSet, pkgs []*packages.Package, std map[*packages.Package]bool) *Program {
 	p := &Program{
 		Fset:     fset,
@@ -453,7 +367,6 @@ func NewProgram(fset *token.FileSet, pkgs []*packages.Package, std map[*packages
 	p.analyzeLinknames()
 	p.TracksGoroutines = usesGLS(pkgs)
 	p.findDynMethods()
-	p.analyzeBlocking()
 	return p
 }
 
@@ -627,9 +540,13 @@ func (p *Program) analyzeBlocking() {
 	p.usesPull = p.usesPullFuncs()
 	p.stdWritten = findStdWrites(p.Pkgs)
 	p.encls = map[ast.Node]*types.Func{}
-	p.findIfaceTypes()
-	p.findFuncVars()
-	p.findIfaceVars()
+	p.reflects = p.findReflectUses()
+	p.findABI()
+	convs := p.findIfaceTypes()
+	p.walkReflected()
+	flow := p.findFlow(convs)
+	p.findFuncVars(flow)
+	p.findIfaceVars(flow)
 	var units []*unit
 	add := func(u *unit, encl *types.Func) {
 		u.encl = encl
@@ -676,7 +593,7 @@ func (p *Program) analyzeBlocking() {
 					p.encls[n] = encl
 					// A range-over-func body is the yield function passed
 					// to the iterator: its own unit, and a function value.
-					if sig, ok := info.TypeOf(n.X).Underlying().(*types.Signature); ok && sig.Params().Len() == 1 {
+					if sig, ok := under(info.TypeOf(n.X)).(*types.Signature); ok && sig.Params().Len() == 1 {
 						if yield, ok := sig.Params().At(0).Type().Underlying().(*types.Signature); ok {
 							add(p.scanUnit(pkg, n, yield, false, "", n.Body), encl)
 						}
@@ -1208,6 +1125,9 @@ func (p *Program) dynSigBlocker(s *types.Signature, u *unit, units []*unit) any 
 					return o.key
 				}
 			}
+			if p.reflectBinds(o.key.(*types.Func), s) {
+				return o.key
+			}
 		}
 	}
 	for _, lv := range p.lockVals {
@@ -1271,7 +1191,7 @@ func (p *Program) scanUnit(pkg *packages.Package, key any, sig *types.Signature,
 				}
 			}
 		case *ast.RangeStmt:
-			switch info.TypeOf(n.X).Underlying().(type) {
+			switch under(info.TypeOf(n.X)).(type) {
 			case *types.Chan:
 				u.blocking = true
 			case *types.Signature: // range-over-func calls the iterator
@@ -1375,7 +1295,7 @@ func (p *Program) classifyFunc(info *types.Info, fun ast.Expr, u *unit) {
 				}
 				return
 			case types.FieldVal:
-				if fns, ok := p.funcVars[sel.Obj().(*types.Var).Origin()]; ok {
+				if fns, ok := p.funcVars[p.fieldVar(sel.Obj().(*types.Var))]; ok {
 					u.varFns = append(u.varFns, fns...)
 					return
 				}
@@ -1390,7 +1310,7 @@ func (p *Program) classifyFunc(info *types.Info, fun ast.Expr, u *unit) {
 			}
 		}
 	}
-	if sig, ok := info.TypeOf(callee).Underlying().(*types.Signature); ok {
+	if sig, ok := under(info.TypeOf(callee)).(*types.Signature); ok {
 		u.dynSigs = append(u.dynSigs, sig)
 	}
 }

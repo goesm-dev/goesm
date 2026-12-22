@@ -789,42 +789,15 @@ func (p *Program) trackedFuncParam(fn *types.Func, j int) bool {
 }
 
 // dynCallable reports whether fn may be called other than at its static
-// call sites: through a function value, a method expression or an
-// interface, from a go statement or package initializer, through a
-// //go:linkname pull, or from JavaScript as an exported function or method
-// of an entry package. Methods of the types stored in interface values are
-// called through interfaces only when an interface has them.
+// call sites (sitesOf): by a call that does not name it (findUnseen),
+// through a //go:linkname pull, or from a go statement or package variable
+// initializer.
 func (p *Program) dynCallable(fn *types.Func) bool {
-	if p.funcValues[fn] || p.unsited[fn] {
-		return true
-	}
-	if fn.Exported() && fn.Pkg() != nil && p.Entries[fn.Pkg().Path()] {
+	if p.unseen[fn] || p.unsited[fn] {
 		return true
 	}
 	for _, t := range p.linkTargets {
 		if t == fn {
-			return true
-		}
-	}
-	if fn.Signature().Recv() != nil {
-		if len(p.methodExprs[fn.Name()]) > 0 {
-			return true
-		}
-		for _, im := range p.ifaceImpls[fn.Name()] {
-			if im.fn.Origin() == fn && p.ifaceHas(fn) {
-				return true
-			}
-		}
-	}
-	return false
-}
-
-// ifaceHas reports whether an interface type of the program has the
-// method fn (see findDynMethods).
-func (p *Program) ifaceHas(fn *types.Func) bool {
-	own := stripRecv(fn.Signature())
-	for _, m := range p.ifaceMethods[fn.Name()] {
-		if m.loose || types.Identical(m.sig, own) {
 			return true
 		}
 	}

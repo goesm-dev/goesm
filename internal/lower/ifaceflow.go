@@ -31,16 +31,23 @@ type ifaceImpl struct {
 }
 
 // findIfaceTypes collects the types stored in interface values and indexes
-// their methods by name.
-func (p *Program) findIfaceTypes() {
+// their methods by name. It returns the conversions between struct types,
+// which it comes across as well (findFieldVars).
+func (p *Program) findIfaceTypes() *structConvs {
 	p.ifaceImpls = map[string][]ifaceImpl{}
-	ts := p.newIfaceTypes(func(t types.Type, fn *types.Func) {
+	ts := p.newIfaceTypes(p.reflects, func(t types.Type, fn *types.Func) {
 		p.ifaceImpls[fn.Name()] = append(p.ifaceImpls[fn.Name()], ifaceImpl{t, fn})
 	})
+	convs := &structConvs{fields: map[structConv]bool{}}
+	conv := func(src, dst types.Type) {
+		ts.conv(src, dst)
+		convs.conv(src, dst)
+	}
 	for _, pkg := range p.Pkgs {
 		info := pkg.TypesInfo
-		for _, inst := range info.Instances {
+		for id, inst := range info.Instances {
 			ts.addInst(inst)
+			convs.inst(info.Uses[id])
 		}
 		for _, f := range pkg.Syntax {
 			for _, d := range f.Decls {
@@ -48,43 +55,53 @@ func (p *Program) findIfaceTypes() {
 				case *ast.FuncDecl:
 					if d.Body != nil {
 						fn := info.Defs[d.Name].(*types.Func)
-						p.findConversions(info, d.Body, fn.Signature(), ts.conv)
+						p.findConversions(info, d.Body, fn.Signature(), conv)
 					}
 				case *ast.GenDecl:
-					p.findConversions(info, d, nil, ts.conv)
+					p.findConversions(info, d, nil, conv)
 				}
 			}
 		}
 	}
-	p.ifaceTypes, p.ifaceFuncs = &ts.seen, ts.funcs
+	// JavaScript passes its handles for interface values.
+	for _, t := range p.abi.boxes {
+		ts.addStored(t)
+	}
+	p.ifaceTypes = ts
+	return convs
 }
 
 // ifaceTypes is a set of types stored in interface values, with what
-// reflection reaches from them in a program that links package reflect.
-// method is called once for each method of each type added.
+// reflection, used as uses says, reaches from them in a program that links
+// package reflect. method is called once for each method of each type added.
 type ifaceTypes struct {
 	msets      *typeutil.MethodSetCache
 	reflection bool
+	uses       *reflectUses
 	seen       typeutil.Map
 	method     func(t types.Type, fn *types.Func)
-	// funcs are the function types of the values Go code stores in
-	// interface values (not what reflection reaches from those).
-	funcs []types.Type
+	// stored are the types stored in interface values, without what
+	// reflection reaches from them.
+	stored    []types.Type
+	storedMap typeutil.Map
+	// sigs are the function types seen, and exported the exported methods
+	// of the types seen (addCall).
+	sigs     []*types.Signature
+	exported []*types.Func
 }
 
-func (p *Program) newIfaceTypes(method func(t types.Type, fn *types.Func)) *ifaceTypes {
+func (p *Program) newIfaceTypes(uses *reflectUses, method func(t types.Type, fn *types.Func)) *ifaceTypes {
 	reflection := false
 	for _, pkg := range p.Pkgs {
 		reflection = reflection || pkg.PkgPath == "reflect"
 	}
-	return &ifaceTypes{msets: &p.msets, reflection: reflection, method: method}
+	return &ifaceTypes{msets: &p.msets, reflection: reflection, uses: uses, method: method}
 }
 
 // conv records a conversion from src to dst (see findConversions).
 func (s *ifaceTypes) conv(src, dst types.Type) {
 	if src != nil && dst != nil && isIface(dst) && !isIface(src) {
-		s.addFunc(src)
-		s.add(src)
+		s.addStored(src)
 	}
 }
 
@@ -92,19 +109,22 @@ func (s *ifaceTypes) conv(src, dst types.Type) {
 func (s *ifaceTypes) addInst(inst types.Instance) {
 	for i := 0; i < inst.TypeArgs.Len(); i++ {
 		if t := inst.TypeArgs.At(i); !isIface(t) {
-			s.addFunc(t)
-			s.add(t)
+			s.addStored(t)
 		}
 	}
 }
 
-// addFunc records t if it is a function type.
-func (s *ifaceTypes) addFunc(t types.Type) {
-	if _, ok := t.Underlying().(*types.Signature); ok {
-		s.funcs = append(s.funcs, t)
+// addStored adds t, the type of a value stored in an interface value.
+func (s *ifaceTypes) addStored(t types.Type) {
+	if s.storedMap.At(t) == nil {
+		s.storedMap.Set(t, true)
+		s.stored = append(s.stored, t)
 	}
+	s.add(t)
 }
 
+// add adds t, the type of a value that is stored in an interface value or
+// that reflection reaches from one.
 func (s *ifaceTypes) add(t types.Type) {
 	if t == nil {
 		return
@@ -133,7 +153,12 @@ func (s *ifaceTypes) add(t types.Type) {
 	if !isIface(t) {
 		ms := s.msets.MethodSet(t)
 		for i := 0; i < ms.Len(); i++ {
-			s.method(t, ms.At(i).Obj().(*types.Func))
+			fn := ms.At(i).Obj().(*types.Func)
+			s.method(t, fn)
+			if fn.Exported() && s.reflection {
+				s.exported = append(s.exported, fn)
+				s.addMethod(fn)
+			}
 		}
 	}
 	// Reflection can reach (and take the address of) what a stored value
@@ -169,6 +194,45 @@ func (s *ifaceTypes) add(t types.Type) {
 		s.add(u.Elem())
 	case *types.Chan:
 		s.add(u.Elem())
+	case *types.Signature:
+		s.sigs = append(s.sigs, u)
+		s.addCall(u, false)
+	}
+}
+
+// recheck adds what reflection reaches from the types seen now that its
+// uses are more.
+func (s *ifaceTypes) recheck() {
+	if !s.uses.calls && !s.uses.makesFunc && !s.uses.makesType {
+		return
+	}
+	for i := 0; i < len(s.sigs); i++ {
+		s.addCall(s.sigs[i], false)
+	}
+	for i := 0; i < len(s.exported); i++ {
+		s.addMethod(s.exported[i])
+	}
+}
+
+func (s *ifaceTypes) addMethod(fn *types.Func) {
+	if s.uses.lookups.has(fn.Name()) {
+		s.addCall(fn.Signature(), true)
+	}
+}
+
+// addCall adds the types of the values that reflection gets when it calls a
+// function of signature sig, a method if method is set, or makes one for Go
+// code to call, and those it makes values of because sig names them.
+func (s *ifaceTypes) addCall(sig *types.Signature, method bool) {
+	if s.uses.calls || s.uses.makesType {
+		for i := 0; i < sig.Results().Len(); i++ {
+			s.add(sig.Results().At(i).Type())
+		}
+	}
+	if s.uses.makesFunc && !method || s.uses.makesType {
+		for i := 0; i < sig.Params().Len(); i++ {
+			s.add(sig.Params().At(i).Type())
+		}
 	}
 }
 
@@ -258,7 +322,7 @@ func (p *Program) findConversions(info *types.Info, n ast.Node, sig *types.Signa
 				}
 			}
 		case *ast.CompositeLit:
-			switch t := under(info.TypeOf(n)).(type) {
+			switch t := literalType(info.TypeOf(n)).(type) {
 			case *types.Struct:
 				for i, e := range n.Elts {
 					if kv, ok := e.(*ast.KeyValueExpr); ok {
