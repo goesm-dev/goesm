@@ -325,7 +325,7 @@ export const ctorTypes = new WeakMap<object, Type | null>();
 export const classTypes = new WeakMap<object, Type | null>();
 
 function registerCtor(ctor: any, t: Type): void {
-  if (ctor === null || ctor === undefined) return;
+  if (ctor === null || ctor === undefined || t.fields === opaque.fields) return;
   const old = ctorTypes.get(ctor);
   if (old === undefined) ctorTypes.set(ctor, t);
   else if (old !== null && old !== t && !sameFields(old, t)) ctorTypes.set(ctor, null);

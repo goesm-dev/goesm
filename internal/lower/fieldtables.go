@@ -47,7 +47,7 @@ func (p *Program) HasFields(T *types.Named) bool {
 		return true
 	}
 	p.reachOnce.Do(p.reach)
-	return p.withFields[T.Obj()]
+	return p.withFields == nil || p.withFields[T.Obj()]
 }
 
 // noFields reports whether the descriptor T$type of t is one without the
@@ -131,9 +131,9 @@ var readsFields = map[string]bool{
 	"(reflect.Type).FieldByName": true, "(reflect.Type).FieldByNameFunc": true, "reflect.VisibleFields": true,
 }
 
-// findFields sets withFields: the struct types whose fields code may read
-// that gets their descriptor from an interface value, or that converts
-// their values from and to JavaScript or other types.
+// findFields returns the struct types whose fields code may read that gets
+// their descriptor from an interface value, or that converts their values
+// from and to JavaScript or other types. Nil stands for all of them.
 func (s *storedFlow) findFields(p *Program) map[*types.TypeName]bool {
 	fields := map[*types.TypeName]bool{}
 	// held adds the struct types whose values are part of a value of type t.
@@ -142,14 +142,19 @@ func (s *storedFlow) findFields(p *Program) map[*types.TypeName]bool {
 	var heldSeen typeutil.Map
 	var held func(t types.Type)
 	// reached adds the types of what reflection reaches from a value of type
-	// t through exported fields and pointers, and with all, from code that
-	// reads the fields of other values than those of its own types, through
-	// any field and any type.
+	// t through exported fields, pointers, functions and the methods it looks
+	// up, and with all, from code that reads the fields of other values than
+	// those of its own types, through any field and method.
 	var reachedSeen typeutil.Map
 	var reached func(t types.Type, all bool)
 	nodes := map[*ifaceNode]bool{}
 	var node func(n *ifaceNode, all bool)
 
+	method := func(fn *types.Func, all bool) {
+		if all || p.liveReflects.lookups.has(fn.Name()) {
+			reached(fn.Signature(), all)
+		}
+	}
 	add := func(t types.Type) {
 		if n, ok := t.(*types.Named); ok {
 			if _, ok := n.Underlying().(*types.Struct); ok {
@@ -206,8 +211,8 @@ func (s *storedFlow) findFields(p *Program) map[*types.TypeName]bool {
 		switch u := t.Underlying().(type) {
 		case *types.Interface:
 			node(s.node(t), all)
-			for i := 0; all && i < u.NumMethods(); i++ {
-				reached(u.Method(i).Signature(), all)
+			for i := 0; i < u.NumMethods(); i++ {
+				method(u.Method(i), all)
 			}
 		case *types.Pointer:
 			reached(u.Elem(), all)
@@ -228,16 +233,19 @@ func (s *storedFlow) findFields(p *Program) map[*types.TypeName]bool {
 			}
 		case *types.Signature:
 			for _, tup := range []*types.Tuple{u.Params(), u.Results()} {
-				for i := 0; all && i < tup.Len(); i++ {
+				for i := 0; i < tup.Len(); i++ {
 					reached(tup.At(i).Type(), all)
 				}
 			}
 		}
-		if named, ok := t.(*types.Named); ok && all {
+		if named, ok := t.(*types.Named); ok {
 			for i := 0; i < named.NumMethods(); i++ {
-				reached(named.Method(i).Signature(), all)
+				method(named.Method(i), all)
 			}
 		}
+	}
+	if r := p.liveReflects; s.fieldPtrs || r.unsafePtrs || r.uintPtrs || r.newAt {
+		return nil
 	}
 	node(s.any, p.liveReflects.anyFields)
 	for _, t := range s.walk.seen.Keys() {

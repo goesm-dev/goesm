@@ -37,6 +37,12 @@ type storedFlow struct {
 	stored  typeutil.Map // the types stored
 	retyped typeutil.Map // the types retype has seen
 	nodes   typeutil.Map // an *ifaceNode for each interface type
+	// fieldPtrs says that code outside the standard library converts
+	// pointers from or to an unsafe.Pointer that may point to a field of any
+	// struct: from there it may go on to the next field, which the runtime
+	// finds in the type of the struct. A field that is a struct or an array
+	// is an object of its own, which does not lead there.
+	fieldPtrs bool
 	// any is the node of the empty interface type. calls is that of the
 	// type arguments whose methods generic code calls, as those of an
 	// interface value, and other that of the interface values that code

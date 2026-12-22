@@ -517,6 +517,11 @@ func (p *Program) reachFrom(leftOut map[string]bool) *storedFlow {
 					if src := b.info.TypeOf(n.Args[0]); !typedPointers[b.pkg.PkgPath] && isUnsafePointer(under(tv.Type)) != isUnsafePointer(under(src)) {
 						flow.retype(src)
 						flow.retype(tv.Type)
+						for _, t := range []types.Type{src, tv.Type} {
+							if ptr, ok := under(t).(*types.Pointer); ok && !isAggregate(ptr.Elem()) && !p.std[b.pkg] {
+								flow.fieldPtrs = true
+							}
+						}
 					}
 				} else if _, static := typeutil.Callee(b.info, n).(*types.Func); !static && tv.IsValue() {
 					callsValue(tv.Type)
