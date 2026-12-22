@@ -74,8 +74,14 @@ func TestBundleSize(t *testing.T) {
 		// crypto/x509's anyPolicyOID (fmt for a panic) and os.Stdin
 		// (a case of runtime.GOOS for the BSDs), and when every
 		// //go:linkname provider was kept, net/textproto's
-		// readMIMEHeader with fmt.
-		{"./httpstatus", 120_000},
+		// readMIMEHeader with fmt; 112 KB with log's std and godebug.
+		{"./httpstatus", 14_000},
+		// 305 KB when calls of a function parameter, making a time zone or a
+		// time, the errors of strconv and net/url and unlocking a mutex were
+		// effects, and when every other round of the analysis took the
+		// functions that only an unused initializer calls as blocking again
+		// (log's std).
+		{"./unusedvars", 18_000},
 	} {
 		t.Run(c.pkg[2:], func(t *testing.T) {
 			out := t.TempDir()

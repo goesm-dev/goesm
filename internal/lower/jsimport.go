@@ -616,16 +616,26 @@ func (pe *pkgEmitter) emitJSImportFunc(fd *ast.FuncDecl, fn *types.Func, d *jsIm
 
 // emitJSImportVars initializes the package variables imported from
 // JavaScript, before the package's other variables (the modules they come
-// from are evaluated before this one).
-func (pe *pkgEmitter) emitJSImportVars(files []*ast.File, fe *funcEmitter) {
-	vars := pe.varJSImports(files)
+// from are evaluated before this one). A js.Value is declared here, with a
+// pure expression: bundlers drop an import nothing uses with its module. The
+// conversion to any other type may run code of the imported value: a getter
+// of a property it reads, or the valueOf or toString of an object.
+func (pe *pkgEmitter) emitJSImportVars(vars map[*types.Var]*jsImport, fe *funcEmitter) {
 	scope := pe.pkg.Types.Scope()
 	for _, name := range scope.Names() {
 		v, ok := scope.Lookup(name).(*types.Var)
 		if !ok || vars[v] == nil {
 			continue
 		}
-		local := pe.jsImportBinding(vars[v])
-		pe.vars.ln("%s%s = %s;", pe.tab.mark(v.Pos()), fe.varRef(v), pe.fromJSExpr(v.Type(), local))
+		init := pe.fromJSExpr(v.Type(), pe.jsImportBinding(vars[v]))
+		mark := pe.tab.mark(v.Pos())
+		if !isJSValue(v.Type()) {
+			pe.vars.ln("%s%s = %s;", mark, fe.varRef(v), init)
+			continue
+		}
+		if pe.prog.boxed[v] {
+			init = "$rt.cell(" + init + ")"
+		}
+		pe.vars.ln("%slet %s: %s = /* @__PURE__ */ (() => %s)();", mark, fe.nameOf(v), pe.varTSType(v), init)
 	}
 }
