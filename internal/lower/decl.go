@@ -402,7 +402,7 @@ func (pe *pkgEmitter) emitStructClass(name string, s *types.Struct, named *types
 		case named != nil && pe.ownedField(s, i):
 			// A copy gets a header of its own (owned.go).
 			assigns = append(assigns, fmt.Sprintf("this.%s$own = %s;", prop, pe.notOwned(f.Type())))
-			if pe.holdsObjects(f.Type()) { // the copy has the elements too
+			if pe.ownsArray(f.Type()) { // the copy has the array too
 				w.ln("declare %s$own: number;", prop)
 				clones = append(clones, fmt.Sprintf("(%s$own &= 1, $rt.sliceHeader(%s))", src, src))
 				sets = append(sets, fmt.Sprintf("%s$own &= 1; %s$own &= 1; %s = $rt.sliceHeader(%s);", src, dst, src, dst))

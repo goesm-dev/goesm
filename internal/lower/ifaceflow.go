@@ -89,6 +89,8 @@ type ifaceTypes struct {
 	// reflection reaches from them.
 	stored    []types.Type
 	storedMap typeutil.Map
+	// fields are the exported fields of flowType of the structs seen.
+	fields map[*types.Var]bool
 	// sigs are the function types seen, and exported the exported methods
 	// of the types seen (addCall).
 	sigs     []*types.Signature
@@ -100,7 +102,7 @@ func (p *Program) newIfaceTypes(uses *reflectUses, method func(t types.Type, fn 
 	for _, pkg := range p.Pkgs {
 		reflection = reflection || pkg.PkgPath == "reflect"
 	}
-	return &ifaceTypes{msets: &p.msets, reflection: reflection, uses: uses, method: method}
+	return &ifaceTypes{msets: &p.msets, reflection: reflection, uses: uses, method: method, fields: map[*types.Var]bool{}}
 }
 
 // conv records a conversion from src to dst (see findConversions).
@@ -237,6 +239,9 @@ func (s *ifaceTypes) add(t types.Type) {
 		}
 		for i := 0; i < u.NumFields(); i++ {
 			if f := u.Field(i); f.Exported() || f.Embedded() {
+				if flowType(f.Type()) {
+					s.fields[f.Origin()] = true
+				}
 				s.add(f.Type())
 				s.add(types.NewPointer(f.Type()))
 			}

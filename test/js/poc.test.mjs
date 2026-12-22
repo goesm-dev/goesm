@@ -192,6 +192,15 @@ test("JS calling ABI: strings, numbers and results", async () => {
   assert.equal(await m.Later("今"), "later 今");
 });
 
+test("JS calling ABI: a js.Value is the value itself, also from an async function", async () => {
+  const m = await load("GOESM_JSEXPORT");
+  const v = new Map([[1, "a"]]);
+  assert.equal(m.Same(v), v);
+  assert.equal(m.Same(undefined), undefined);
+  assert.equal(await m.SameLater(v), v);
+  assert.equal(await m.SameLater(null), null);
+});
+
 test("JS calling ABI: errors are thrown and come back as Go errors", async () => {
   const m = await load("GOESM_JSEXPORT");
   assert.equal(m.Sum("1, 2, 3"), 6);
@@ -260,6 +269,11 @@ test("JS calling ABI: functions cross both ways", async () => {
   // ... and from a JavaScript import Go gave it to.
   m.KeepLater();
   assert.equal(await m.ApplyInt(globalThis.goesmKept), "later 7!");
+});
+
+test("JS calling ABI: a function in an any comes back", async () => {
+  const m = await load("GOESM_JSPASSANY");
+  assert.equal(await m.Run(m.NewEvent("event").Handle), "event!");
 });
 
 test("JS calling ABI: values Go gave JavaScript come back", async () => {

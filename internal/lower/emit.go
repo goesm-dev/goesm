@@ -272,14 +272,17 @@ func newPkgEmitter(p *Program, pkg *packages.Package, entry bool) *pkgEmitter {
 // in this program and is lowered as a stub, so that bundlers leave out
 // everything only it uses: regexp/syntax's unicodeTable when no pattern has
 // a Unicode class, which keeps package unicode's category and script
-// tables (reach.go), and regexp's parser and engines when every pattern is
+// tables (reach.go), regexp's parser and engines when every pattern is
 // matched with a RegExp (regexpjs.go), in which case compile cannot fail
-// and MustCompile does not quote a pattern.
+// and MustCompile does not quote a pattern, and what no message of the
+// program uses of the protobuf runtime (protouse.go).
 func (pe *pkgEmitter) leftOut(fd *ast.FuncDecl) bool {
 	if fn, ok := pe.info.Defs[fd.Name].(*types.Func); ok && pe.prog.FieldLeftOut(fn) {
 		return true
 	}
 	switch pe.pkg.PkgPath {
+	case protoImplPath, protoLazyPath, protobufPath + "/proto":
+		return pe.prog.protoLeftOut()[pe.info.Defs[fd.Name].(*types.Func).FullName()]
 	case "encoding/json":
 		return fd.Recv == nil && pe.prog.jsonLeftOut()["encoding/json."+fd.Name.Name]
 	case "regexp/syntax":
@@ -301,6 +304,11 @@ func (pe *pkgEmitter) leftOut(fd *ast.FuncDecl) bool {
 func (pe *pkgEmitter) emitStdFuncDecl(file *ast.File, fd *ast.FuncDecl) {
 	if pe.leftOut(fd) {
 		fn := pe.info.Defs[fd.Name].(*types.Func)
+		if fn.FullName() == protoOpaqueHook {
+			// A constant: every message asks.
+			pe.funcs.ln("%sfunction %s(): boolean { return false; }", pe.tab.mark(fd.Pos()), pe.funcDeclName(fd, fn))
+			return
+		}
 		pe.funcs.ln("%sfunction %s(...a: any[]): any { $rt.plainPanic(%s); }", pe.tab.mark(fd.Pos()), pe.funcDeclName(fd, fn), jsString("goesm: "+fn.FullName()+" was left out as never called"))
 		return
 	}
