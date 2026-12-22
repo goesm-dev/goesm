@@ -54,8 +54,11 @@ func TestBundleSize(t *testing.T) {
 		// does not use, as it sends its requests with fetch; 979 KB with
 		// the Transport's dialing of connections for its idle pool and its
 		// Proxy, ProxyFromEnvironment, which only dialing calls, with
-		// their async callers.
-		{"./httpget", 700_000},
+		// their async callers; 564 KB when reflection could get any value
+		// stored in an interface value, as the Transport is in a
+		// RoundTripper, with the certificates of its TLS configuration and
+		// their big.Ints, which fmt prints with a method.
+		{"./httpget", 480_000},
 		// 553 KB with encoding/json, json v2 and jsontext, which the
 		// runtime's decoder does without.
 		{"./jsondecode", 45_000},

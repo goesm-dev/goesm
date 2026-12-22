@@ -437,10 +437,11 @@ console.log(out.join("\n"));
 // client's minified bundle: 2.10 MB when protobuf's calls of a message's
 // methods through reflection kept DefaultTransport's Proxy, which only
 // reflection could then call, with the tables of internationalized domain
-// names.
+// names, and 1.72 MB with the methods of math/big and encoding/asn1 (see
+// TestBundleSize's httpget).
 func TestUseCaseWebClient(t *testing.T) {
 	requireNode(t)
-	const max = 1_800_000
+	const max = 1_680_000
 	res, err := build.Build(build.Options{Dir: testdata("usecases"), Patterns: []string{"./webclient"}, OutDir: t.TempDir(), Minify: true})
 	if err != nil {
 		t.Fatal(err)
