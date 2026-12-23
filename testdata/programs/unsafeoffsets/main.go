@@ -60,7 +60,32 @@ func offsetOf(t reflect.Type, name string) offset {
 
 func stateOf(p unsafe.Pointer) *state { return (*state)(p) }
 
+// anonymous has fields of struct types without a name, which nothing but
+// this type mentions.
+type anonymous struct {
+	In struct {
+		A, B int32
+		In   struct{ C, D int64 }
+	}
+	List []struct{ E, F string }
+}
+
+func (x *anonymous) fields() (int32, int64, string) {
+	b := (*int32)(unsafe.Add(unsafe.Pointer(&x.In), unsafe.Offsetof(x.In.B)))
+	d := (*int64)(unsafe.Add(unsafe.Pointer(&x.In.In), unsafe.Offsetof(x.In.In.D)))
+	f := (*string)(unsafe.Add(unsafe.Pointer(&x.List[1]), unsafe.Offsetof(x.List[1].F)))
+	*b++
+	return *b, *d, *f
+}
+
 func main() {
+	x := new(anonymous)
+	x.In.B, x.In.In.D = 2, 4
+	for _, s := range []string{"a", "b"} {
+		x.List = append(x.List, struct{ E, F string }{F: s})
+	}
+	fmt.Println(x.fields())
+
 	info := "message info"
 	m := &message{ID: 7, Name: "seven", Tags: []string{"a", "b"}, Inner: inner{A: 1, B: "in"}, Arr: [3]uint16{10, 20, 30}}
 	m.Kids = []*message{{ID: 1, Name: "one"}, {ID: 2, Name: "two"}}

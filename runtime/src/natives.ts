@@ -23,7 +23,7 @@ import {
   makeSlice, mapLen, numGoroutine, runtimePanic, sizeOf, store, panic, append,
   tBool, tFloat32, tFloat64, tInt, tInt16, tInt32, tInt8, tString, tUint, tUint16, tUint32, tUint8,
   alignOf, arrayElemRef, arrayOf, bytesToString, c64, chanCap, chanOf, close, encodeRune, equal, fieldRef, canonical,
-  funcOf, icall, makeChan, makeMap, mapClear, mapDelete, mapLookup, mapOf, mapRange, mapSet, methodKey,
+  funcOf, icall, makeChan, makeMap, mapClear, mapDelete, mapLookup, mapOf, mapRange, mapSet, methodKey, methodType,
   newPtr, plainPanic, ptrTo, runesToString, select, slice, sliceArray, sliceClear, sliceData,
   arrayCap, sliceElemRef, sliceLit, sliceToArrayPtr, sliceOf, stringToBytes, stringToRunes, getG, setGLSPropagate, ptrAt, topString,
   goThrown, typeArgsName, $R, tuple, untuple, jsNull, toRef, fromRef, isASCII, noteASCII, setHTTPServer, hostListen, hostBuiltin, decodeRuneAt,
@@ -31,6 +31,7 @@ import {
 import type { S } from "./index.ts";
 import { fmtFixed, fmtShortest, formatFloat64, mayTie, parseFloat64, roundToEven, sprintf, tieScale } from "./fmt.ts";
 import { AESKey, aesDecrypt, aesEncrypt, cbcDecrypt, cbcEncrypt, ctrXOR, gcmOpen, gcmSeal } from "./aes.ts";
+import { adler32, crc32Castagnoli, crc32IEEE, huffmanInit, inflate, inflateBufio, inflateRest, inflateRestString } from "./flate.ts";
 import { type HashState, hashConstantTimeSum, hashLoad, hashOnce, hashSave, hmacSum, md5, newHash, pbkdf2, sha1, sha224, sha256, sha384, sha512, sha512_224, sha512_256 } from "./hash.ts";
 import { jsonMarshal, jsonSyntax, jsonUnmarshal, registerJSONErrors, registerTypeOf } from "./json.ts";
 import { addEnumValue, addField, endPlan, newEnum, newPlan, protoMarshal, protoUnmarshal } from "./protojson.ts";
@@ -1257,6 +1258,17 @@ export const native$crypto$sha512$once384 = (p: S<number>, out: number[]): void 
 export const native$crypto$sha512$once512_224 = (p: S<number>, out: number[]): void => hashOnce(sha512_224, p, out);
 export const native$crypto$sha512$once512_256 = (p: S<number>, out: number[]): void => hashOnce(sha512_256, p, out);
 
+// ---- compress/flate and its checksums ----
+
+export const native$compress$flate$inflate = inflate;
+export const native$compress$flate$inflateBufio = inflateBufio;
+export const native$compress$flate$rest = inflateRest;
+export const native$compress$flate$restString = inflateRestString;
+export const native$compress$flate$huffmanInit = huffmanInit;
+export const native$hash$crc32$archUpdateIEEE = crc32IEEE;
+export const native$hash$crc32$archUpdateCastagnoli = crc32Castagnoli;
+export const native$hash$adler32$update = adler32;
+
 // ---- crypto/internal/fips140/aes ----
 
 export const native$crypto$internal$fips140$aes$newKey = (key: S<number>): AESKey => new AESKey(key);
@@ -1709,7 +1721,7 @@ function methodList(t: Type): ReflectMethod[] {
       for (const m of t.imethods) ms.push({ name: m.name, pkgPath: m.pkgPath, type: m.type, key: methodKey(m.name, m.pkgPath) });
     } else {
       for (const [key, impl] of t.methods) {
-        if (!key.includes(".")) ms.push({ name: key, pkgPath: "", type: impl.type, key });
+        if (!key.includes(".")) ms.push({ name: key, pkgPath: "", type: methodType(impl), key });
       }
     }
     ms.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
