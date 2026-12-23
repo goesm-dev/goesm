@@ -6,6 +6,7 @@ package main
 
 import (
 	"fmt"
+	"hash/fnv"
 	"regexp"
 	"strings"
 )
@@ -91,6 +92,13 @@ var patterns = []*regexp.Regexp{
 	regexp.MustCompile(`x(?:y|z*)+`),
 	regexp.MustCompile(`(?:a|b{0,2})*b`),
 	regexp.MustCompile(`(?:[ \t]|\n?)+#`),
+	// Repetitions of a repetition that is not needed (denest).
+	regexp.MustCompile(`"(?:[^"\\]+|\\.)*"`),
+	regexp.MustCompile(`(?:a+|b|(?:xy)+)+c`),
+	regexp.MustCompile(`(?:o+|[a-z]|\d+)*\b`),
+	// Groups that share a name: a template's $year is the first that matched.
+	regexp.MustCompile(`(?:(?P<year>\d{4})|y(?P<year>\d))-?(?P<year>\w)`),
+	regexp.MustCompile(`(?P<year>x*)(?P<key>a)?|(?P<key>é)`),
 }
 
 var inputs = []string{
@@ -144,10 +152,64 @@ var inputs = []string{
 	"</em> </div \x0d\x0a> </p\x0a\x0a> </a\t >",
 	"aabbc bc c xyzzy xzzyz",
 	"abbbab bb",
+	`"a" "a\"b" "" "\\" "`,
+	"xyxyaabxyc abab xyc",
 	" \x0a #  \x0a\x0a#",
 }
 
+// templates are the templates of ReplaceAllString: numbers and names of
+// groups, some that no pattern has, "$" as itself, and Unicode.
+var templates = []string{
+	"", "$", "$$", "$0", "$1", "$2", "$3", "$1x", "${1}x", "$1-$2", "${2}$1$0", "$10", "${10}", "$01", "$00", "$$1", "$$$1", "$ 1",
+	"${1", "${}", "$1}", "$year", "${year}/${month}", "$yearx", "${year}x", "$key$val", "$_", "$é", "$1é", "${1}é", "$日本", "日本$0",
+	"$\xff", "$1\xff", "\xff${1}\xff", "$&", "$`$'", "$<year>", "$1000000", "$99999999999999999999", "\\1", "$0$0",
+}
+
+// letters are what the random texts are made of.
+var letters = []string{"a", "b", "c", "x", "o", "k", "K", "é", "日", "😀", "1", "2", "-", " ", "\n", "\r\n", "\t", "@", "\xff", "\u212a"}
+
+// random calls every method that a RegExp serves on random texts, and prints
+// a hash of the results of each pattern.
+func random() {
+	seed := uint32(1)
+	next := func(n int) int {
+		seed = seed*1664525 + 1013904223
+		return int(seed>>16) % n
+	}
+	for _, re := range patterns {
+		h := fnv.New32a()
+		for i := range 60 {
+			s := ""
+			for range next(12) {
+				l := letters[next(len(letters))]
+				if i%2 == 0 {
+					l = letters[next(5)]
+				}
+				s += l
+			}
+			b, t, n := []byte(s), templates[next(len(templates))], next(4)
+			fmt.Fprintf(h, "%q %q %d: %v %v ", s, t, n, re.MatchString(s), re.Match(b))
+			fmt.Fprintf(h, "%q %q %q ", re.FindString(s), re.FindStringSubmatch(s), re.FindSubmatch(b))
+			fmt.Fprintf(h, "%q %q %v %v ", re.FindAllString(s, -1), re.FindAllStringSubmatch(s, -1), re.FindAllStringIndex(s, -1), re.FindAllStringSubmatchIndex(s, -1))
+			fmt.Fprintf(h, "%q %q %v %v ", re.FindAllString(s, n), re.FindAllStringSubmatch(s, n), re.FindAllStringIndex(s, n), re.FindAllStringSubmatchIndex(s, n))
+			fmt.Fprintf(h, "%q %q %q ", re.Split(s, -1), re.Split(s, n), re.ReplaceAllString(s, t))
+			fmt.Fprintf(h, "%q %q ", re.ReplaceAllLiteralString(s, t), re.ReplaceAllStringFunc(s, func(m string) string { return "<" + m + ">" }))
+			fmt.Fprintf(h, "%q %q\n", re.ReplaceAll(b, []byte(t)), re.ReplaceAllLiteral(b, []byte(t)))
+			fmt.Fprintf(h, "%v %v %v\n", re.FindAllString(s, -1) == nil, re.ReplaceAll(b, nil) == nil, re.FindAllStringSubmatch(s, 0) == nil)
+		}
+		fmt.Printf("%q %08x\n", re.String(), h.Sum32())
+	}
+}
+
 func main() {
+	random()
+	all := strings.Join(inputs, " ")
+	for _, re := range patterns {
+		for _, t := range templates {
+			fmt.Printf("%q %q: %q\n", re.String(), t, re.ReplaceAllString(all, t))
+		}
+		fmt.Printf("%q: %q %q\n", re.String(), re.FindAllStringSubmatch(all, -1), re.Split(all, -1))
+	}
 	for _, re := range patterns {
 		prefix, complete := re.LiteralPrefix()
 		fmt.Printf("== %q subexp=%d names=%q prefix=%q %v\n", re.String(), re.NumSubexp(), re.SubexpNames(), prefix, complete)

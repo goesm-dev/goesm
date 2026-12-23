@@ -107,7 +107,7 @@ func (f lazyFlag) match(op syntax.EmptyOp) bool {
 //
 //goesm:original findGo
 func (re *Regexp) find(r io.RuneReader, b []byte, s string, pos int, ncap int, dstCap []int) []int {
-	if re.js == "" {
+	if re.js == nil {
 		return re.findText(b, s, pos, ncap, dstCap)
 	}
 	if re.longest {
@@ -130,7 +130,7 @@ func (re *Regexp) find(r io.RuneReader, b []byte, s string, pos int, ncap int, d
 // findReader is find for a RuneReader, with Go's engines, which read it
 // only as far as the match needs.
 func (re *Regexp) findReader(r io.RuneReader, pos int, ncap int, dstCap []int) []int {
-	if re.js != "" {
+	if re.js != nil {
 		re = re.goEngine()
 	}
 	return re.findGo(r, nil, "", pos, ncap, dstCap)
@@ -351,7 +351,36 @@ Match:
 	return dstCap
 }
 
-// execJS matches s from the byte offset pos with the RegExp of source src,
-// and returns nil or the byte offsets of the first ncap/2 groups' bounds
-// (-1 for a group that did not match).
-func execJS(src, s string, pos, ncap int) []int
+// newJS returns the RegExp of source src, made when it is first used, for a
+// pattern of the kind (regexpEntry in internal/lower/regexpjs.go), with nsub
+// capture groups of the names given, separated by commas.
+func newJS(src string, kind, nsub int, names string) *jsRegexp
+
+// execJS matches s from the byte offset pos and returns nil or the byte
+// offsets of the first ncap/2 groups' bounds (-1 for a group that did not
+// match).
+func execJS(js *jsRegexp, s string, pos, ncap int) []int
+
+// matchJS reports whether js matches in s.
+func matchJS(js *jsRegexp, s string) bool
+
+// findJS is FindStringSubmatch.
+func findJS(js *jsRegexp, s string) []string
+
+// findAllJS is FindAllString.
+func findAllJS(js *jsRegexp, s string, n int) []string
+
+// findAllSubJS is FindAllStringSubmatch.
+func findAllSubJS(js *jsRegexp, s string, n int) [][]string
+
+// findAllIndexJS is FindAllStringSubmatchIndex, of the first ncap/2 groups.
+func findAllIndexJS(js *jsRegexp, s string, n, ncap int) [][]int
+
+// boundsJS returns the bounds of all matches, one after another.
+func boundsJS(js *jsRegexp, s string) []int
+
+// splitJS is Split(s, -1), or nil if the RegExp cannot do it.
+func splitJS(js *jsRegexp, s string) []string
+
+// replaceJS is ReplaceAllString, or ReplaceAllLiteralString if literal.
+func replaceJS(js *jsRegexp, src, repl string, literal bool) string

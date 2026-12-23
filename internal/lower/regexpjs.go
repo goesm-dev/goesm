@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"regexp"
 	"regexp/syntax"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode"
@@ -17,8 +18,8 @@ import (
 // the same as a RegExp's (translateRegexp), goesm parses it here, at
 // compile time, with Go's own regexp/syntax, and the program matches with a
 // RegExp translated from it: the patched regexp.compile looks the pattern
-// up (jsPattern, which the lowering writes) and find runs the RegExp
-// (execJS in runtime/src/natives.ts). When every pattern is, Go's parser
+// up (jsPattern, which the lowering writes) and its methods run the RegExp
+// (Rx in runtime/src/natives.ts). When every pattern is, Go's parser
 // and engines are left out (regexpLeftOut). A program that compiles any
 // other pattern, or matches from a RuneReader or leftmost-longest, keeps
 // them for those, and matches the translated patterns with their RegExps.
@@ -53,17 +54,32 @@ import (
 // do not overlap: unicode-range:\s*([^;]+); is translated, \d+\d+x is not.
 
 // regexpEntry is the compile-time translation of a pattern, as jsPattern
-// returns it to the regexp patch: the RegExp source, the number of
+// returns it to the regexp patch: the RegExp source, its kind, the number of
 // capture groups, whether the literal prefix is the whole pattern, the
 // groups' names separated by commas, and the literal prefix, separated by
 // NUL characters (the prefix last, since it can hold any byte).
-func regexpEntry(src string, nsub int, complete bool, names []string, prefix string) string {
+func regexpEntry(src string, kind, nsub int, complete bool, names []string, prefix string) string {
 	c := "0"
 	if complete {
 		c = "1"
 	}
-	return src + "\x00" + strconv.Itoa(nsub) + "\x00" + c + "\x00" + strings.Join(names[1:], ",") + "\x00" + prefix
+	return src + "\x00" + strconv.Itoa(kind) + "\x00" + strconv.Itoa(nsub) + "\x00" + c + "\x00" + strings.Join(names[1:], ",") + "\x00" + prefix
 }
+
+// The kinds of a translated pattern (rxEmpty and rxBytes in
+// runtime/src/natives.ts), 0 for the others.
+const (
+	// It can match the empty string, right after another match too with a
+	// RegExp, but not with Go's regexp.
+	rxEmpty = 1
+	// It matches ASCII characters only, and not the empty string, so it
+	// matches the same bytes in a Go string as it is.
+	rxBytes = 2
+)
+
+// maxRegexpGroups is the number of the last group that a replacement
+// template of String.replace can refer to.
+const maxRegexpGroups = 99
 
 // maxRegexpPositions bounds the characters of a translated pattern, its
 // counted repetitions expanded.
@@ -77,21 +93,35 @@ func translateRegexp(expr string) (entry string, ok bool) {
 	if err != nil {
 		return "", false // the error is Go's to report
 	}
+	if re.NumSubexp() > maxRegexpGroups {
+		return "", false
+	}
 	tree, err := syntax.Parse(expr, syntax.Perl)
 	if err != nil {
 		return "", false
 	}
-	tree = denull(tree)
+	tree = denest(denull(tree))
 	if !check(tree, false) {
 		return "", false
 	}
-	if !(&rxAnalysis{}).safe(tree) {
+	var a rxAnalysis
+	if !a.safe(tree) {
 		return "", false
+	}
+	kind := rxBytes
+	if nullable(tree, true) {
+		kind = rxEmpty
+	} else {
+		for _, set := range a.sets {
+			if len(set) > 0 && slices.Max(set) > unicode.MaxASCII {
+				kind = 0
+			}
+		}
 	}
 	var b strings.Builder
 	jsRegexp(&b, tree)
 	prefix, complete := re.LiteralPrefix()
-	return regexpEntry(b.String(), re.NumSubexp(), complete, re.SubexpNames(), prefix), true
+	return regexpEntry(b.String(), kind, re.NumSubexp(), complete, re.SubexpNames(), prefix), true
 }
 
 // denull rewrites each greedy x* and x+ whose x matches the empty string
@@ -184,6 +214,34 @@ func nonEmpty(x *syntax.Regexp) (y *syntax.Regexp, ok bool) {
 		return &c, true
 	}
 	return nil, false
+}
+
+// denest rewrites each greedy x* and x+ whose x is an alternation with a
+// greedy y+, y having no capture group, to one with y in its place: after a
+// y, both match another y, then the other alternatives, then what follows
+// the repetition, but y+ in the repetition has two ways to match another y,
+// which take a backtracking matcher exponential time. "(?:[^"\\]+|\\.)*" is
+// "(?:[^"\\]|\\.)*".
+func denest(re *syntax.Regexp) *syntax.Regexp {
+	if len(re.Sub) == 0 {
+		return re
+	}
+	c := *re
+	c.Sub = make([]*syntax.Regexp, len(re.Sub))
+	for i, sub := range re.Sub {
+		c.Sub[i] = denest(sub)
+	}
+	greedy := func(re *syntax.Regexp, op syntax.Op) bool {
+		return re.Op == op && re.Flags&syntax.NonGreedy == 0
+	}
+	if x := c.Sub[0]; (greedy(re, syntax.OpStar) || greedy(re, syntax.OpPlus)) && x.Op == syntax.OpAlternate {
+		for i, alt := range x.Sub {
+			if greedy(alt, syntax.OpPlus) && !nullable(alt.Sub[0], true) && !hasCapture(alt.Sub[0]) {
+				x.Sub[i] = alt.Sub[0]
+			}
+		}
+	}
+	return &c
 }
 
 // hasCapture reports whether re has a capture group.
@@ -281,6 +339,7 @@ type rxAnalysis struct {
 	sets   [][]rune // position -> rune ranges (pairs, as syntax's classes)
 	follow []map[int]bool
 	tooBig bool
+	twice  bool // a position can come right after another in two ways
 }
 
 // rxInfo is what the automaton needs of a subexpression: whether it can
@@ -302,9 +361,13 @@ func (a *rxAnalysis) pos(set []rune) rxInfo {
 	return rxInfo{first: []int{p}, last: []int{p}, ends: []int{p}}
 }
 
+// link makes the positions to ones that can come right after those of from.
 func (a *rxAnalysis) link(from, to []int) {
 	for _, p := range from {
 		for _, q := range to {
+			if a.follow[p][q] {
+				a.twice = true
+			}
 			a.follow[p][q] = true
 		}
 	}
@@ -438,7 +501,11 @@ func (a *rxAnalysis) build(re *syntax.Regexp) rxInfo {
 // quadratic time (see the comment at the top of the file).
 func (a *rxAnalysis) safe(re *syntax.Regexp) bool {
 	root := a.build(re)
-	if a.tooBig {
+	if a.tooBig || a.twice {
+		// Two ways to go from a position to another are the end of an
+		// iteration of a repetition and of one it is in, as from a to a
+		// in (?:a+b?)*, which matches a run of a's in exponentially many
+		// ways.
 		return false
 	}
 	// The automaton's states: 0 the start, p+1 position p.
