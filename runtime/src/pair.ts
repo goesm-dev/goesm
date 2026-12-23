@@ -20,10 +20,14 @@ const $U = /* @__PURE__ */ new BigUint64Array(words);
 const $F = /* @__PURE__ */ new Float64Array(words);
 // The indices of the halves in the byte order of the machine.
 const LO = /* @__PURE__ */ lowIndex();
-const HI = 1 - LO;
+const HI = /* @__PURE__ */ highIndex();
 
 function lowIndex(): number {
   return new Uint8Array(new Uint16Array([1]).buffer)[0] === 1 ? 0 : 1;
+}
+
+function highIndex(): number {
+  return 1 - LO;
 }
 
 // hi64 is the high half of the pair whose low half was returned last.
@@ -141,7 +145,7 @@ export function mulHi(a: number, b: number): number {
   return (Math.imul(a1, b1) + (t >>> 16) + (w >>> 16)) | 0;
 }
 
-const two_32 = 1 / 4294967296;
+const two_32 = 2.3283064365386963e-10; // 2**-32
 
 // float returns a uint64 as a float64, exact below 2^53.
 function float(h: number, l: number): number {

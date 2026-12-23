@@ -625,3 +625,29 @@ func SplitForInit() []any {
 	}
 	return []any{sum, calls}
 }
+
+// SplitEqual compares halves of which only the high one reads an element
+// that may not exist.
+func SplitEqual() []any {
+	var out []any
+	try := func(f func([]uint32, uint64) bool) {
+		for _, xs := range [][]uint32{nil, {3}} {
+			for _, y := range []uint64{0, 5, 3 << 32} {
+				func() {
+					defer func() {
+						if e := recover(); e != nil {
+							out = append(out, "panic")
+						}
+					}()
+					out = append(out, f(xs, y))
+				}()
+			}
+		}
+	}
+	try(func(xs []uint32, y uint64) bool { return uint64(xs[0])<<32 == y+0 })
+	try(func(xs []uint32, y uint64) bool { return uint64(xs[0])<<32 != y+0 })
+	try(func(xs []uint32, y uint64) bool { return y*1 == uint64(xs[0])<<32 })
+	try(func(xs []uint32, y uint64) bool { return y*1 != uint64(xs[0])<<32|7 })
+	try(func(xs []uint32, y uint64) bool { return uint64(xs[0])<<32|y&1 == y^2 })
+	return out
+}

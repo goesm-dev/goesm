@@ -838,6 +838,7 @@ func (g *pairGen) compare(x *ast.BinaryExpr) string {
 		if ah == bh && intLiteral(ah) {
 			return "(" + al + " " + x.Op.String() + "= " + bl + ")"
 		}
+		ah, bh = g.always(ah), g.always(bh)
 		if x.Op == token.EQL {
 			return "(" + al + " === " + bl + " && " + ah + " === " + bh + ")"
 		}
