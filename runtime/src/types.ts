@@ -42,10 +42,22 @@ export interface IMethod {
   type: Type; // func type without receiver
 }
 
+type MethodFn = (recv: any, ...args: any[]) => any;
+
+// A method of a method table. Generated code gives its type as a function
+// that makes it (see methodType): few of a program's methods are ever
+// compared.
 export interface MethodImpl {
-  fn: (recv: any, ...args: any[]) => any;
-  type: Type;
+  fn: MethodFn;
+  type: Type | (() => Type);
 }
+
+export function methodType(m: MethodImpl): Type {
+  return typeof m.type === "function" ? (m.type = m.type()) : m.type;
+}
+
+// The methods of a type by key: see addMethods.
+type MethodTable = Record<string, [MethodFn, Type | (() => Type)]>;
 
 let nextID = 1;
 
@@ -55,39 +67,21 @@ let nextID = 1;
 // resolve it, as a method of a JS class, to the type's function, which they
 // can inline (the function stored in an object shared by every table would
 // be a value unknown to the call site).
-const noMethods: Record<string, (recv: any, ...args: any[]) => any> = Object.freeze({}) as any;
+const noMethods: Record<string, MethodFn> = Object.freeze({}) as any;
+
+// What the types without fields, methods or type arguments have of them.
+const none: any[] = [];
+const noMethodMap = new Map<string, MethodImpl>();
 
 export class Type {
   id = nextID++;
-  kind = 0;
   str = "";            // Go spelling, e.g. "main.User", "[]int"
   name = "";           // for named types
   pkgPath = "";        // for named types
-  typeArgs: Type[] = [];
+  typeArgs: Type[] = none;
   nOuter = 0; // leading typeArgs of the function declaring a local type
-  elem: Type | null = null;
-  key: Type | null = null;
-  len = 0;
-  dir = 0;             // chan: 1 send, 2 recv, 3 both
-  fields: Field[] = [];
-  imethods: IMethod[] = [];
-  params: Type[] = [];
-  results: Type[] = [];
-  variadic = false;
-  // Method set of this type (for named T: value receiver methods; for *T: all).
-  methods = new Map<string, MethodImpl>();
+  named = false;
   ptr: Type | null = null; // *T, once ptrTo made it
-  // Whether this dynamic type implements each interface type asked about
-  // (implementsIface); addMethods clears it.
-  impls: Map<Type, boolean> | null = null;
-  hash: ((v: any) => any) | null | undefined = undefined; // see hashFn
-  zeroSized = 0; // for a struct: 0 not known yet, 1 no, 2 zero-sized (see zeroSized)
-  // The same methods' functions by key, for calls through interfaces: a
-  // property access is cached at each call site (see icall in the lowering).
-  // The functions live on a prototype of the type's own (see addMethods).
-  mt: Record<string, (recv: any, ...args: any[]) => any> = noMethods;
-  // Constructs the zero value.
-  zero: () => any = () => null;
   // JS class for struct types (named or not).
   ctor: any = null;
   // The class of the interface values holding this type, when the lowering
@@ -97,14 +91,111 @@ export class Type {
   // For BoxMode.Self, the class of the interface values holding a pointer
   // that is not an object of B (holderOf).
   H: any = null;
-  named = false;
-  underlying: Type = this;
+  hash: ((v: any) => any) | null | undefined = undefined; // see hashFn
+  // They make the underlying type and the methods of a defined type, until
+  // something reads one of the properties below (see lazily).
+  under: (() => Type) | null = null;
+  table: (() => MethodTable) | null = null;
+
+  // What the type consists of (Shape).
+  declare kind: number;
+  declare elem: Type | null;
+  declare key: Type | null;
+  declare len: number;
+  declare dir: number;             // chan: 1 send, 2 recv, 3 both
+  declare fields: Field[];
+  declare imethods: IMethod[];
+  declare params: Type[];
+  declare results: Type[];
+  declare variadic: boolean;
+  declare zeroSized: number; // for a struct: 0 not known yet, 1 no, 2 zero-sized (see zeroSized)
+  // Constructs the zero value.
+  declare zero: () => any;
+  declare underlying: Type;
+
+  // Its method set (Methods): for named T value receiver methods, for *T all.
+  declare methods: Map<string, MethodImpl>;
+  // The same methods' functions by key, for calls through interfaces: a
+  // property access is cached at each call site (see icall in the lowering).
+  // The functions live on a prototype of the type's own (see setMethods).
+  declare mt: Record<string, MethodFn>;
+  // Whether this dynamic type implements each interface type asked about
+  // (implementsIface); setMethods clears it.
+  declare impls: Map<Type, boolean> | null;
 
   toString(): string { return this.str; }
 }
 
+const zeroNil = () => null;
+
+// A program declares hundreds of types and a run looks into few of them, so
+// a type starts without the properties of Methods and, if it is a defined
+// type, without those of Shape. The first read of one of them reaches an
+// accessor on Type.prototype, which adds them all. A class whose base class
+// returns another object gives that object its fields, which costs no more
+// than a constructor does.
+function same(t: any): any {
+  return t;
+}
+
+function lazily(properties: new (t: any) => any, make: (t: Type) => void): void {
+  for (const k of Object.keys(new properties({}))) {
+    Object.defineProperty(Type.prototype, k, {
+      get(this: any) {
+        make(this);
+        return this[k];
+      },
+      // For the output of tools that turn class fields into assignments.
+      set(this: any, value: any) {
+        Object.defineProperty(this, k, { value, writable: true, enumerable: true, configurable: true });
+      },
+    });
+  }
+}
+
+// makeType returns a new Type, with the properties of Shape or not.
+const makeType: (shape: boolean) => Type = /* @__PURE__ */ (() => {
+  class Shape extends (same as any as new (t: Type) => any) {
+    kind = 0;
+    elem = null;
+    key = null;
+    len = 0;
+    dir = 0;
+    fields = none;
+    imethods = none;
+    params = none;
+    results = none;
+    variadic = false;
+    zeroSized = 0;
+    zero = zeroNil;
+    underlying = this;
+  }
+  class Methods extends (same as any as new (t: Type) => any) {
+    methods = noMethodMap;
+    mt = noMethods;
+    impls = null;
+  }
+  lazily(Shape, (t) => {
+    const under = t.under!;
+    t.under = null;
+    new Shape(t);
+    setUnderlying(t, under());
+  });
+  lazily(Methods, (t) => {
+    const table = t.table;
+    t.table = null;
+    new Methods(t);
+    if (table !== null) setMethods(t, table());
+  });
+  return (shape) => {
+    const t = new Type();
+    if (shape) new Shape(t);
+    return t;
+  };
+})();
+
 function basic(kind: number, str: string, zero: () => any): Type {
-  const t = new Type();
+  const t = makeType(true);
   t.kind = kind;
   t.str = str;
   t.zero = zero;
@@ -170,7 +261,7 @@ function memoized(key: string, make: () => Type): Type {
 
 export function sliceOf(elem: Type): Type {
   return memoized(`[]${elem.id}`, () => {
-    const t = new Type();
+    const t = makeType(true);
     t.kind = Kind.Slice;
     t.elem = elem;
     t.str = `[]${elem.str}`;
@@ -180,7 +271,7 @@ export function sliceOf(elem: Type): Type {
 
 export function arrayOf(elem: Type, len: number): Type {
   return memoized(`[${len}]${elem.id}`, () => {
-    const t = new Type();
+    const t = makeType(true);
     t.kind = Kind.Array;
     t.elem = elem;
     t.len = len;
@@ -209,18 +300,16 @@ export function arrayOf(elem: Type, len: number): Type {
 
 export function ptrTo(elem: Type): Type {
   if (elem.ptr !== null) return elem.ptr;
-  return (elem.ptr = memoized(`*${elem.id}`, () => {
-    const t = new Type();
-    t.kind = Kind.Pointer;
-    t.elem = elem;
-    t.str = `*${elem.str}`;
-    return t;
-  }));
+  const t = makeType(true);
+  t.kind = Kind.Pointer;
+  t.elem = elem;
+  t.str = `*${elem.str}`;
+  return (elem.ptr = t);
 }
 
 export function mapOf(key: Type, elem: Type): Type {
   return memoized(`map[${key.id}]${elem.id}`, () => {
-    const t = new Type();
+    const t = makeType(true);
     t.kind = Kind.Map;
     t.key = key;
     t.elem = elem;
@@ -231,7 +320,7 @@ export function mapOf(key: Type, elem: Type): Type {
 
 export function chanOf(elem: Type, dir: number): Type {
   return memoized(`chan${dir} ${elem.id}`, () => {
-    const t = new Type();
+    const t = makeType(true);
     t.kind = Kind.Chan;
     t.elem = elem;
     t.dir = dir;
@@ -243,7 +332,7 @@ export function chanOf(elem: Type, dir: number): Type {
 export function funcOf(params: Type[], results: Type[], variadic: boolean): Type {
   const key = `func(${params.map((p) => p.id).join(",")}${variadic ? "..." : ""})(${results.map((r) => r.id).join(",")})`;
   return memoized(key, () => {
-    const t = new Type();
+    const t = makeType(true);
     t.kind = Kind.Func;
     t.params = params;
     t.results = results;
@@ -259,7 +348,7 @@ export function interfaceOf(methods: IMethod[]): Type {
   const sorted = [...methods].sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
   const key = `interface{${sorted.map((m) => `${m.pkgPath}.${m.name}:${m.type.id}`).join(";")}}`;
   return memoized(key, () => {
-    const t = new Type();
+    const t = makeType(true);
     t.kind = Kind.Interface;
     t.imethods = sorted;
     t.str = sorted.length === 0 ? "interface {}" : `interface { ${sorted.map((m) => m.name + m.type.str.slice(4)).join("; ")} }`;
@@ -287,11 +376,12 @@ export function structOf(specs: (Field | FieldSpec)[], ctor: any, pkgPath = ""):
   });
   const key = `struct{${fields.map((f) => `${f.embedded ? "~" : ""}${f.pkgPath}.${f.name}:${f.type.id}:${JSON.stringify(f.tag)}`).join(";")}}`;
   return memoized(key, () => {
-    const t = new Type();
+    const t = makeType(true);
     t.kind = Kind.Struct;
     t.fields = fields;
     t.ctor = ctor;
-    registerCtor(ctor, t);
+    // The class of a defined type is registered with that type.
+    if (ctor !== null && ctor !== undefined && !ctorTypes.has(ctor)) ctorTypes.set(ctor, t);
     t.str = fields.length === 0 ? "struct {}" : `struct { ${fields.map((f) => (f.embedded ? f.type.str : `${f.name} ${f.type.str}`) + (f.tag === "" ? "" : " " + quoteTag(f.tag))).join("; ")} }`;
     t.zero = structZero(t);
     return t;
@@ -369,7 +459,7 @@ function zeroStruct(t: Type): any {
 // T[main.U[int]·3], except as the type itself: reflect's String and Name
 // leave it out (topString). Strings hold UTF-8 bytes: "\xc2\xb7" is "·".
 export function named(pkgPath: string, name: string, typeArgs: Type[] = [], pkgName?: string, nOuter = 0, gen = 0): Type {
-  const t = new Type();
+  const t = makeType(true);
   t.named = true;
   t.pkgPath = pkgPath;
   t.name = name;
@@ -380,20 +470,50 @@ export function named(pkgPath: string, name: string, typeArgs: Type[] = [], pkgN
   return t;
 }
 
-const pendingTypes: Array<() => void> = [];
-
-// defined is named(pkgPath, name) for a non-generic defined type whose
-// underlying type and methods init sets up, at the next flushTypes: a
-// module declares its types with pure calls, so that bundlers drop unused
-// ones, and flushes them before using them.
-export function defined(pkgPath: string, name: string, init: () => void, pkgName?: string): Type {
-  pendingTypes.push(init);
-  return named(pkgPath, name, [], pkgName);
+// defined is named(pkgPath, name) for a non-generic defined type. under
+// makes its underlying type, methods its method table and ptrMethods that of
+// a pointer to it, when something looks into them (see lazily). ctor is the
+// class of a struct type, and called sets up the calls of its methods through
+// interfaces (see boxed). All this comes from pure calls, so that bundlers
+// drop the types that a program does not use, with their methods.
+export function defined(
+  pkgPath: string,
+  name: string,
+  under: () => Type,
+  pkgName?: string,
+  ctor?: any,
+  methods?: () => MethodTable,
+  ptrMethods?: () => MethodTable,
+  called?: (t: Type) => void,
+): Type {
+  const t = makeType(false);
+  t.under = under;
+  t.named = true;
+  t.pkgPath = pkgPath;
+  t.name = name;
+  t.str = (pkgName ?? pkgPath.slice(pkgPath.lastIndexOf("/") + 1)) + "." + name;
+  if (ctor !== undefined) {
+    t.ctor = ctor;
+    ctorTypes.set(ctor, t);
+    classTypes.set(ctor, t);
+  }
+  if (methods !== undefined) t.table = methods;
+  if (ptrMethods !== undefined) ptrTo(t).table = ptrMethods;
+  if (called !== undefined) called(t);
+  return t;
 }
 
-export function flushTypes(): void {
-  for (let i = 0; i < pendingTypes.length; i++) pendingTypes[i]();
-  pendingTypes.length = 0;
+// boxed returns the function that defined takes for a type with methods that
+// are called through interfaces. keys has the keys of these methods, of the
+// type and of a pointer to it, separated by spaces, and box and ptrBox are
+// the classes of the interface values that hold a value of the type or a
+// pointer to it (internal/lower/box.go).
+export function boxed(keys: string, box?: any, ptrBox?: any): (t: Type) => void {
+  return (t) => {
+    addFallbacks(keys);
+    if (box !== undefined) setBox(t, box, box.$of === undefined ? BoxMode.Holder : BoxMode.Flat);
+    if (ptrBox !== undefined) setBox(ptrTo(t), ptrBox, ptrBox === t.ctor ? BoxMode.Self : BoxMode.Holder);
+  };
 }
 
 // topString is t's string as reflect reports it for t itself.
@@ -410,7 +530,7 @@ export function typeArgsName(t: Type): string {
   return `${t.name}[${t.nOuter === 0 ? own : own === "" ? outer : outer + ";" + own}]`;
 }
 
-export function setUnderlying(t: Type, u: Type, ctor?: any): void {
+export function setUnderlying(t: Type, u: Type, ctor = t.ctor): void {
   t.kind = u.kind;
   t.elem = u.elem;
   t.key = u.key;
@@ -436,21 +556,30 @@ export function setUnderlying(t: Type, u: Type, ctor?: any): void {
 }
 
 // addMethods registers the method set of t. Keys are method names, qualified
-// with the package path for unexported methods.
-// addMethods registers the methods of t that can be called dynamically
-// (through an interface, a type parameter or reflection): goesm leaves the
-// others out of the table, so that bundlers drop the unused ones. methods is
-// empty for a type all of whose methods were left out.
-export function addMethods(t: Type, methods: Record<string, [(recv: any, ...args: any[]) => any, Type]>): void {
-  if (t.mt === noMethods) t.mt = Object.create({});
+// with the package path for unexported methods. It has the methods that can
+// be called dynamically (through an interface, a type parameter or
+// reflection): goesm leaves the others out of the table, so that bundlers
+// drop the unused ones. methods is empty for a type all of whose methods
+// were left out.
+export function addMethods(t: Type, methods: MethodTable): void {
+  setMethods(t, methods);
+  for (const k of Object.keys(methods)) addFallback(k);
+}
+
+function setMethods(t: Type, methods: MethodTable): void {
+  if (t.mt === noMethods) {
+    t.mt = Object.create({});
+    t.methods = new Map();
+  }
   t.impls = null;
+  const mt = Object.getPrototypeOf(t.mt);
+  const box = t.B === null ? null : t.B.prototype, holder = t.H === null ? null : t.H.prototype;
   for (const k of Object.keys(methods)) {
-    const [fn, type] = methods[k];
-    t.methods.set(k, { fn, type });
-    Object.getPrototypeOf(t.mt)[k] = fn;
-    if (t.B !== null) t.B.prototype["$" + k] = t.boxMode === BoxMode.Holder ? unwrapping(fn) : fn;
-    if (t.H !== null) t.H.prototype["$" + k] = unwrapping(fn);
-    addFallback(k);
+    const m = methods[k], fn = m[0];
+    t.methods.set(k, { fn, type: m[1] });
+    mt[k] = fn;
+    if (box !== null) box["$" + k] = t.boxMode === BoxMode.Holder ? unwrapping(fn) : fn;
+    if (holder !== null) holder["$" + k] = unwrapping(fn);
   }
 }
 
@@ -463,11 +592,21 @@ export function addMethods(t: Type, methods: Record<string, [(recv: any, ...args
 // imports this module: it hands its prototype over (setIfaceProto) once
 // defined.
 let ifaceProto: any = null;
-const pendingKeys: string[] = [];
+// The prototype of Iface.prototype and of the struct classes whose objects
+// are interface values, with a method "$" + key for each key.
+const fallbacks: any = {};
+const fallbackKeys = new Set<string>();
 
 function addFallback(k: string): void {
-  if (ifaceProto === null) pendingKeys.push(k);
-  else if (!Object.hasOwn(ifaceProto, "$" + k)) ifaceProto["$" + k] = fallback(k);
+  if (fallbackKeys.has(k)) return;
+  fallbackKeys.add(k);
+  fallbacks["$" + k] = fallback(k);
+}
+
+function addFallbacks(keys: string): void {
+  if (fallbackKeys.has(keys)) return; // of many types, such as protobuf messages
+  for (const k of keys.split(" ")) addFallback(k);
+  fallbackKeys.add(keys);
 }
 
 function fallback(k: string) {
@@ -505,10 +644,8 @@ function unwrapping(f: (recv: any, ...args: any[]) => any) {
 
 export function setIfaceProto(p: any): void {
   ifaceProto = p;
-  for (const k of pendingKeys) addFallback(k);
-  pendingKeys.length = 0;
+  Object.setPrototypeOf(p, fallbacks);
 }
-
 
 // setBox registers B as the class of the interface values of type t: for
 // Self, the class of the struct objects t points to. The objects of Flat and
@@ -518,14 +655,16 @@ export function setIfaceProto(p: any): void {
 export function setBox(t: Type, B: any, mode: BoxMode): void {
   if (mode === BoxMode.Holder) Object.setPrototypeOf(B.prototype, ifaceProto);
   else {
+    let C = B;
     if (mode === BoxMode.Flat) {
-      Object.setPrototypeOf(B.prototype, t.ctor.prototype);
-      registerCtor(B, t);
+      C = t.ctor;
+      Object.setPrototypeOf(B.prototype, C.prototype);
+      ctorTypes.set(B, t);
     }
+    Object.setPrototypeOf(C.prototype, fallbacks);
     B.prototype.t = t;
     Object.defineProperty(B.prototype, "v", { get() { return this; }, configurable: true });
   }
-  for (const [k, m] of t.methods) B.prototype["$" + k] = mode === BoxMode.Holder ? unwrapping(m.fn) : m.fn;
   t.B = B;
   t.boxMode = mode;
 }
@@ -545,7 +684,8 @@ export function holderOf(t: Type): any {
       }
     };
     Object.setPrototypeOf(H.prototype, ifaceProto);
-    for (const [k, m] of t.methods) (H.prototype as any)["$" + k] = unwrapping(m.fn);
+    // The methods come with setMethods if nothing looked at them yet.
+    if (t.table === null) for (const [k, m] of t.methods) (H.prototype as any)["$" + k] = unwrapping(m.fn);
     t.H = H;
   }
   return t.H;
@@ -554,12 +694,12 @@ export function holderOf(t: Type): any {
 // hasMethods reports whether t has methods in Go, including those its
 // method table leaves out.
 export function hasMethods(t: Type): boolean {
-  return t.mt !== noMethods;
+  return t.table !== null || t.mt !== noMethods;
 }
 
 // withMethods registers methods promoted into an unnamed struct type (or a
 // pointer to one) and returns the descriptor.
-export function withMethods(t: Type, methods: Record<string, [(recv: any, ...args: any[]) => any, Type]>): Type {
+export function withMethods(t: Type, methods: MethodTable): Type {
   addMethods(t, methods);
   return t;
 }
@@ -629,7 +769,7 @@ export function implementsIface(t: Type, iface: Type): boolean {
   let r = true;
   for (const m of ms) {
     const impl = t.methods.get(methodKey(m.name, m.pkgPath));
-    if (!impl || impl.type !== m.type) {
+    if (!impl || methodType(impl) !== m.type) {
       r = false;
       break;
     }
