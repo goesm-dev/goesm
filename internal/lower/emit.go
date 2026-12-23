@@ -368,6 +368,9 @@ func (pe *pkgEmitter) emitStdFuncDecl(file *ast.File, fd *ast.FuncDecl) {
 		name = pe.inits[len(pe.inits)-1]
 	}
 	funcs.ln("%sfunction %s(...a: any[]): any { $rt.plainPanic(%s); }", pe.tab.mark(fd.Pos()), name, jsString("goesm: "+fn.FullName()+" is not supported yet"))
+	if pe.prog.pairSigs[fn] != nil {
+		funcs.ln("%sconst %s$h = %s;", pe.tab.mark(fd.Pos()), name, name)
+	}
 }
 
 func (pe *pkgEmitter) errorf(pos token.Pos, format string, args ...any) {

@@ -48,6 +48,15 @@ type Program struct {
 	// hot are the functions computing on int64 or uint64 that may run many
 	// times (hot.go).
 	hot map[*types.Func]bool
+	// heat, valueHeat and methodHeat are the levels of the functions, of
+	// their uses as values and of the calls of interface methods by name,
+	// and uses64 the functions computing on int64 or uint64 (hot.go).
+	heat       map[*types.Func]int
+	valueHeat  map[*types.Func]int
+	methodHeat map[string]int
+	uses64     map[*types.Func]bool
+	// pairSigs are the functions that take or return halves (pairsig.go).
+	pairSigs map[*types.Func]*pairSig
 
 	// async is the set of functions (declarations by *types.Func, literals by
 	// *ast.FuncLit) that may block and are therefore lowered to async
@@ -311,6 +320,7 @@ func (p *Program) SetEntries(paths []string) {
 	p.analyzeBlocking()
 	p.refineBlocking()
 	p.findHot()
+	p.findPairSigs()
 }
 
 // ImportedEntry reports whether the entry package path is also imported by

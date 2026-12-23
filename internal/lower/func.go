@@ -20,6 +20,10 @@ type funcEmitter struct {
 	w    *writer
 	file *ast.File
 
+	// own says how the function takes and returns halves, nil if it does
+	// not (pairsig.go).
+	own *pairSig
+
 	names    map[types.Object]string
 	used     map[string]bool
 	override map[ast.Expr]string
@@ -216,10 +220,19 @@ func (fe *funcEmitter) plainZero(t types.Type) (string, bool) {
 func (fe *funcEmitter) ts(t types.Type) string { return fe.pe.tsType(t, fe.tp) }
 
 // paramList declares parameters and returns their JS declarations.
-func (fe *funcEmitter) paramList(fields *ast.FieldList, recv *types.Var) []string {
+//
+// pairs says which arrive as halves, the low half first (pairsig.go).
+func (fe *funcEmitter) paramList(fields *ast.FieldList, recv *types.Var, pairs []bool) []string {
 	var out []string
 	if fields == nil {
 		return nil
+	}
+	add := func(name string, t types.Type) {
+		if i := len(out); i < len(pairs) && pairs[i] {
+			out = append(out, name+"$lo: number, "+name+"$hi: number")
+			return
+		}
+		out = append(out, name+": "+fe.ts(t))
 	}
 	for _, f := range fields.List {
 		t := fe.info.TypeOf(f.Type)
@@ -231,7 +244,7 @@ func (fe *funcEmitter) paramList(fields *ast.FieldList, recv *types.Var) []strin
 			if recv != nil {
 				fe.names[recv] = name
 			}
-			out = append(out, name+": "+fe.ts(t))
+			add(name, t)
 			continue
 		}
 		for _, id := range f.Names {
@@ -242,7 +255,7 @@ func (fe *funcEmitter) paramList(fields *ast.FieldList, recv *types.Var) []strin
 			} else {
 				name = fe.declare(obj)
 			}
-			out = append(out, name+": "+fe.ts(t))
+			add(name, t)
 		}
 	}
 	return out
@@ -502,10 +515,16 @@ func (fe *funcEmitter) funcBody(recvList *ast.FieldList, ftype *ast.FuncType, bo
 			}
 		}
 	}
+	var recvPair, paramPairs []bool
+	if fe.own != nil {
+		recvPair, paramPairs = []bool{fe.own.recv}, fe.own.params
+		fe.pairParams(recvList, recvPair)
+		fe.pairParams(ftype.Params, paramPairs)
+	}
 	box(recvList)
 	box(ftype.Params)
-	fe.splitParams(recvList)
-	fe.splitParams(ftype.Params)
+	fe.splitParams(recvList, recvPair)
+	fe.splitParams(ftype.Params, paramPairs)
 	fe.int32Params(ftype.Params)
 	if fe.containsRecover(body) {
 		// Whether this call is the deferred call itself, the one frame in
@@ -698,7 +717,7 @@ func (fe *funcEmitter) funcLit(lit *ast.FuncLit) string {
 	c.recoverTok = fe.pe.litRecoverTok(lit)
 	c.async = fe.pe.prog.LitAsync(lit)
 	c.syncOnly = fe.pe.prog.SyncOnly(lit)
-	params := c.paramList(lit.Type.Params, nil)
+	params := c.paramList(lit.Type.Params, nil, nil)
 	c.funcBody(nil, lit.Type, lit.Body, sig)
 	prefix := ""
 	ret := c.resultTSType(sig, c.async)

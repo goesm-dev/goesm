@@ -6,6 +6,7 @@ import (
 	"math"
 	"math/bits"
 	"strconv"
+	"strings"
 	"sync/atomic"
 )
 
@@ -650,4 +651,134 @@ func SplitEqual() []any {
 	try(func(xs []uint32, y uint64) bool { return y*1 != uint64(xs[0])<<32|7 })
 	try(func(xs []uint32, y uint64) bool { return uint64(xs[0])<<32|y&1 == y^2 })
 	return out
+}
+
+// Functions that take and return 64-bit integers, called in every way.
+
+type splitNum int64
+
+func (n splitNum) add(x int64) splitNum { return n*31 + splitNum(x) }
+func (n splitNum) parts() (splitNum, uint64) {
+	return n >> 32, uint64(n) & 0xffffffff
+}
+
+type splitSource interface{ next(k uint64) uint64 }
+
+type splitGen struct {
+	state uint64
+	calls int
+}
+
+func (g *splitGen) next(k uint64) uint64 {
+	g.calls++
+	g.state = g.state*6364136223846793005 + k
+	return g.state ^ g.state>>33
+}
+
+type splitOuter struct {
+	splitNum
+	*splitGen
+}
+
+func splitSwap(a uint64, s string, b int64) (int64, string, uint64) { return b, s, a }
+
+func splitPassOn(a uint64, s string, b int64) (int64, string, uint64) {
+	return splitSwap(a+1, s+"!", b-1)
+}
+
+func splitPassAny(a uint64, b int64) (any, string, any) { return splitSwap(a, "any", b) }
+
+func splitNamed(a uint64) (x uint64, n int, y int64) {
+	x, y = a>>3, int64(a)
+	n = int(a & 7)
+	switch n {
+	case 0:
+		return
+	case 1:
+		return uint64(y), n + 1, int64(x)
+	case 2:
+		x, y = uint64(y), int64(x)
+		return x, n, y
+	}
+	return 1 << 63, n, -1 << 63
+}
+
+func splitVariadic(seed uint64, xs ...uint64) uint64 {
+	for _, x := range xs {
+		seed = splitMix(seed ^ x)
+	}
+	return seed
+}
+
+func splitMix(z uint64) uint64 {
+	z = (z ^ z>>30) * 0xbf58476d1ce4e5b9
+	return z ^ z>>27
+}
+
+func splitDivide(a, b int64) (q, r int64) { return a / b, a % b }
+
+func splitUnused(_ uint64, a uint64, _ int64) uint64 { return a * 3 }
+
+func splitBoxed(a uint64) *uint64 {
+	p := &a
+	*p += 7
+	return p
+}
+
+func splitDeferred(a uint64, n int64) (r uint64) {
+	defer func() {
+		if e := recover(); e != nil {
+			r = a + 1
+		}
+	}()
+	return a / uint64(n)
+}
+
+// SplitCalls calls them.
+func SplitCalls() []any {
+	var out []any
+	var log []string
+	at := func(name string) uint64 {
+		log = append(log, name)
+		return uint64(len(log)) << 33
+	}
+	g := &splitGen{state: 5}
+	o := splitOuter{splitNum: 9, splitGen: g}
+	var src splitSource = g
+	f, h, m := splitMix, g.next, splitNum.add
+	var box splitBox
+	fields := make([]uint64, 3)
+	for i := range 20 {
+		x, y := splitMix(uint64(i)<<40|7), -int64(i)<<35+3
+		a, s, b := splitPassOn(x, "s", y)
+		c, t, d := splitPassAny(b, a)
+		n := splitNum(a).add(y)
+		p, q := n.parts()
+		box.u, fields[i%3] = x, splitVariadic(x, b, 5, uint64(i))
+		box.is[i%3], s, fields[(i+1)%3] = splitSwap(b, s+t, a)
+		var u, k, v = splitNamed(x)
+		quo, rem := splitDivide(a, int64(i+1))
+		x ^= src.next(b) + g.next(x) + o.next(1) + f(b) + h(3) + uint64(m(2, y)) + uint64(o.add(4))
+		x += splitUnused(at("a"), at("b"), int64(at("c"))) ^ *splitBoxed(x)
+		x -= splitVariadic(at("d"), at("e"), at("f")) * splitDeferred(at("g"), int64(i%3))
+		if x > splitMix(x) && splitMix(x+1) > x {
+			x = max(x>>1, splitMix(3), 9)
+		}
+		out = append(out, x, a, b, c, d, s, n, p, q, u, k, v, quo, rem)
+		_, _, x = splitSwap(x, "", 0)
+		splitSwap(x, "", 0)
+		splitMix(x)
+	}
+	var got []uint64
+	func() {
+		x := uint64(1) << 50
+		for i := range 3 {
+			defer func(v uint64) { got = append(got, v, x) }(splitMix(x))
+			defer g.next(x)
+			x += splitMix(uint64(i))
+		}
+	}()
+	done := make(chan uint64)
+	go func(v uint64) { done <- splitMix(v) }(at("go"))
+	return append(out, box.u, box.is, fields, got, g.state, g.calls, <-done, strings.Join(log, ""))
 }

@@ -39,8 +39,9 @@ const (
 	costDiv     = 10
 	costSplit   = 8  // from a BigInt to halves
 	costJoin    = 14 // from halves to a BigInt
-	costEnter   = 36 // costSplit of a parameter
-	costLeave   = 50 // costJoin of an argument or result: V8 may inline the call
+	costEnter   = 36 // costSplit or costJoin of a parameter: V8 may inline the call
+	costLeave   = 50 // costJoin of an argument or result, likewise
+	costPass    = 3  // the high half of a result on halves
 	costSize    = 12 // the longer code of an operator on halves, wherever it is
 
 	loopWeight = 8 // how much more often a loop's body runs
@@ -54,15 +55,36 @@ type pairFlow struct {
 	cands map[*types.Var]bool
 	vars  map[*types.Var]int // nodes
 	exprs map[ast.Expr]int
-	order []any // the *types.Var or ast.Expr of each node
-	cut   minCut
+	order []pairNode
+	cut   *minCut
+	// conv returns how call passes its arguments and results, or nil if
+	// all as BigInts. calls are the calls with one result that may be a
+	// pair.
+	conv  func(call *ast.CallExpr) *convention
+	calls []*ast.CallExpr
 	// used holds the expressions whose use the statement or expression
 	// around them has added to the graph.
 	used map[ast.Expr]bool
-	// w is the weight of the loop being visited.
-	w int
-	// results holds the named results of the function being visited.
+	// w is the weight of the loop being visited, at most max.
+	w, max int
+	// results holds the named results of the function being visited, or nil
+	// for the others and unnamed ones, and to the nodes of its results.
 	results []*types.Var
+	to      []int
+}
+
+// pairNode is the node of a *types.Var or ast.Expr x.
+type pairNode struct {
+	n int
+	x any
+}
+
+// convention has the nodes of the parameters and results of a function that
+// may take and return halves: noPair for those that are BigInts, and for
+// those of other types.
+type convention struct {
+	recv            int
+	params, results []int
 }
 
 // The terminals: a node on noPair's side of the cut is a BigInt.
@@ -74,108 +96,166 @@ const (
 // free is the node of a constant, whose halves and BigInt cost nothing.
 const free = -1
 
-// split64Vars returns the int64 and uint64 variables of a function to hold
-// as halves, and the operators and conversions to compute on halves. hot says
-// that the function may run many times (hot.go); mode is $GOESM_SPLIT64.
-func split64Vars(info *types.Info, recv, params *ast.FieldList, results *ast.FieldList, body *ast.BlockStmt, boxed map[*types.Var]bool, hot bool, mode string) (map[*types.Var]bool, map[ast.Expr]bool) {
-	if body == nil || mode == "off" || containsGoto(body) {
+// newPairFlow returns the graph of the functions flow.decl adds, with the
+// cut's nodes shared by those of the same cut.
+func newPairFlow(info *types.Info, cut *minCut, conv func(*ast.CallExpr) *convention) *pairFlow {
+	return &pairFlow{info: info, cands: map[*types.Var]bool{}, vars: map[*types.Var]int{}, exprs: map[ast.Expr]int{}, used: map[ast.Expr]bool{}, w: 1, max: maxWeight, cut: cut, conv: conv}
+}
+
+func newMinCut() *minCut {
+	c := &minCut{}
+	c.addNode() // asPair
+	c.addNode() // noPair
+	return c
+}
+
+// split64Vars returns the int64 and uint64 variables of fd to hold as
+// halves, and the operators and conversions to compute on halves. hot says
+// that the function may run many times (hot.go), own how it is called, and
+// mode is $GOESM_SPLIT64.
+func split64Vars(info *types.Info, fd *ast.FuncDecl, boxed map[*types.Var]bool, hot bool, own *convention, conv func(*ast.CallExpr) *convention, mode string) (map[*types.Var]bool, map[ast.Expr]bool) {
+	if fd.Body == nil || mode == "off" || containsGoto(fd.Body) {
 		return nil, nil
 	}
-	f := &pairFlow{info: info, cands: map[*types.Var]bool{}, vars: map[*types.Var]int{}, exprs: map[ast.Expr]int{}, used: map[ast.Expr]bool{}, w: 1}
+	f := newPairFlow(info, newMinCut(), conv)
 	if hot {
 		f.w = loopWeight
 	}
-	f.order = []any{nil, nil}
-	f.cut.addNode()
-	f.cut.addNode()
-	for _, l := range []*ast.FieldList{recv, params, results} {
-		f.declareFields(l, boxed)
-	}
-	f.declare(body, boxed)
-	f.params(recv)
-	f.function(params, results, body)
-	if len(f.order) == 2 {
+	f.decl(fd, boxed, own)
+	if len(f.order) == 0 && len(f.calls) == 0 {
 		return nil, nil
 	}
 	pairs := f.cut.solve(asPair, noPair)
 	var vars map[*types.Var]bool
 	var exprs map[ast.Expr]bool
-	for i, x := range f.order {
-		if x == nil || !pairs[i] && mode != "all" {
+	add := func(e ast.Expr) {
+		if exprs == nil {
+			exprs = map[ast.Expr]bool{}
+		}
+		exprs[e] = true
+	}
+	for _, o := range f.order {
+		if !pairs[o.n] && mode != "all" {
 			continue
 		}
-		switch x := x.(type) {
+		switch x := o.x.(type) {
 		case *types.Var:
 			if vars == nil {
 				vars = map[*types.Var]bool{}
 			}
 			vars[x] = true
 		case ast.Expr:
-			if exprs == nil {
-				exprs = map[ast.Expr]bool{}
-			}
-			exprs[x] = true
+			add(x)
 		}
+	}
+	for _, c := range f.calls {
+		add(c)
 	}
 	return vars, exprs
 }
 
-// params adds the parameters of l, which arrive as BigInts.
-func (f *pairFlow) params(l *ast.FieldList) {
-	f.eachField(l, func(v *types.Var) {
-		if f.cands[v] {
-			f.cost(f.varNode(v), 0, costEnter)
+// decl adds the function fd declares to the graph.
+func (f *pairFlow) decl(fd *ast.FuncDecl, boxed map[*types.Var]bool, own *convention) {
+	for _, l := range []*ast.FieldList{fd.Recv, fd.Type.Params, fd.Type.Results} {
+		f.declareFields(l, boxed)
+	}
+	f.declare(fd.Body, boxed)
+	if own == nil {
+		own = &convention{recv: noPair}
+	}
+	f.params(fd.Recv, []int{own.recv})
+	f.function(fd.Type.Params, fd.Type.Results, fd.Body, own)
+}
+
+// params adds the parameters of l, which arrive as the nodes in from say, or
+// as BigInts.
+func (f *pairFlow) params(l *ast.FieldList, from []int) {
+	i := 0
+	f.eachName(l, func(v *types.Var) {
+		if v != nil && f.cands[v] {
+			f.pass(nth(from, i), f.varNode(v), costEnter, costEnter)
 		}
+		i++
 	})
+}
+
+// nth returns the node ns[i], or noPair if there is none.
+func nth(ns []int, i int) int {
+	if i < len(ns) {
+		return ns[i]
+	}
+	return noPair
 }
 
 // function adds a function to the graph.
-func (f *pairFlow) function(params, results *ast.FieldList, body *ast.BlockStmt) {
-	outer := f.results
-	f.results = nil
-	f.params(params)
-	f.eachField(results, func(v *types.Var) {
-		if f.cands[v] {
-			f.results = append(f.results, v)
+func (f *pairFlow) function(params, results *ast.FieldList, body *ast.BlockStmt, own *convention) {
+	outer, to := f.results, f.to
+	f.results, f.to = nil, nil
+	if own != nil {
+		f.to = own.results
+		f.params(params, own.params)
+	} else {
+		f.params(params, nil)
+	}
+	f.eachName(results, func(v *types.Var) {
+		if v != nil && !f.cands[v] {
+			v = nil
 		}
+		f.results = append(f.results, v)
 	})
 	f.returned() // at the end, by a deferred function
 	f.walk(body)
-	f.results = outer
+	f.results, f.to = outer, to
 }
 
-// returned adds the return of the named results as BigInts.
+// returned adds the return of the named results.
 func (f *pairFlow) returned() {
-	for _, v := range f.results {
-		f.cost(f.varNode(v), 0, costLeave)
-	}
-}
-
-// leave adds the use of e as an argument or a result.
-func (f *pairFlow) leave(e ast.Expr) {
-	if f.is64(e) && !f.used[e] {
-		if n := f.node(e); n != free && n != noPair {
-			f.cost(n, 0, costLeave)
+	for i, v := range f.results {
+		if v != nil {
+			f.pass(f.varNode(v), nth(f.to, i), costLeave, costSplit)
 		}
 	}
 }
 
-func (f *pairFlow) eachField(l *ast.FieldList, do func(*types.Var)) {
+// pass says that the value of from becomes to's in another function.
+func (f *pairFlow) pass(from, to, join, split int) {
+	if from == free || to == free || from == to {
+		return
+	}
+	f.cut.addEdge(from, to, join*f.w)
+	f.cut.addEdge(to, from, split*f.w)
+}
+
+// leave adds the use of e as the argument or result to.
+func (f *pairFlow) leave(e ast.Expr, to int) {
+	if f.is64(e) && !f.used[e] {
+		f.pass(f.node(e), to, costLeave, costSplit)
+	}
+}
+
+// eachName calls do with the variables l declares, nil for each blank or
+// unnamed one.
+func (f *pairFlow) eachName(l *ast.FieldList, do func(*types.Var)) {
 	if l == nil {
 		return
 	}
 	for _, fld := range l.List {
+		if len(fld.Names) == 0 {
+			do(nil)
+		}
 		for _, id := range fld.Names {
-			if v, ok := f.info.Defs[id].(*types.Var); ok && id.Name != "_" {
-				do(v)
+			v, _ := f.info.Defs[id].(*types.Var)
+			if id.Name == "_" {
+				v = nil
 			}
+			do(v)
 		}
 	}
 }
 
 func (f *pairFlow) declareFields(l *ast.FieldList, boxed map[*types.Var]bool) {
-	f.eachField(l, func(v *types.Var) {
-		if isSplitType(v.Type()) && !boxed[v] {
+	f.eachName(l, func(v *types.Var) {
+		if v != nil && isSplitType(v.Type()) && !boxed[v] {
 			f.cands[v] = true
 		}
 	})
@@ -227,7 +307,7 @@ func (f *pairFlow) varNode(v *types.Var) int {
 	n, ok := f.vars[v]
 	if !ok {
 		n = f.cut.addNode()
-		f.order = append(f.order, v)
+		f.order = append(f.order, pairNode{n, v})
 		f.vars[v] = n
 	}
 	return n
@@ -252,7 +332,7 @@ func (f *pairFlow) flow(from, to int) {
 // BigInts and pair on halves.
 func (f *pairFlow) op(e ast.Expr, big, pair int, xs ...ast.Expr) int {
 	n := f.cut.addNode()
-	f.order = append(f.order, e)
+	f.order = append(f.order, pairNode{n, e})
 	f.exprs[e] = n
 	f.cost(n, big, pair)
 	f.cut.addEdge(n, noPair, costSize)
@@ -318,6 +398,14 @@ func (f *pairFlow) node(e ast.Expr) int {
 			return f.op(e, costBigCall, costOp, xs...)
 		case pairMinMax:
 			return f.op(e, costBigOp, 2*costOp*len(x.Args), x.Args...)
+		case pairNone:
+			if c := f.callConv(x); c != nil && len(c.results) == 1 && c.results[0] != noPair {
+				n := c.results[0]
+				f.exprs[e] = n
+				f.calls = append(f.calls, x)
+				f.cost(n, 0, costPass)
+				return n
+			}
 		}
 	}
 	return noPair // computed as a BigInt
@@ -326,6 +414,30 @@ func (f *pairFlow) node(e ast.Expr) int {
 func intKindSigned(t types.Type) bool {
 	ii, _ := intKind(t)
 	return ii.signed
+}
+
+// callConv returns how call passes its arguments and results.
+func (f *pairFlow) callConv(call *ast.CallExpr) *convention {
+	if f.conv == nil {
+		return nil
+	}
+	return f.conv(call)
+}
+
+// callResults returns the nodes of the results of e, a call with several, or
+// nil if they are BigInts.
+func (f *pairFlow) callResults(e ast.Expr) []int {
+	if call, ok := unparen(e).(*ast.CallExpr); ok {
+		if c := f.callConv(call); c != nil {
+			for _, n := range c.results {
+				if n != noPair {
+					f.cost(n, 0, costPass)
+				}
+			}
+			return c.results
+		}
+	}
+	return nil
 }
 
 // shiftCost returns the costs of a shift by count on a BigInt and on
@@ -434,20 +546,28 @@ func (f *pairFlow) walk(n ast.Node) {
 					f.assign(l, n.Rhs[i])
 				}
 			default:
-				from := noPair
 				if call, ok := unparen(n.Rhs[0]).(*ast.CallExpr); ok && pairCall(f.info, call) == pairTwo {
-					from = f.op(call, 3*costBigCall, 2*costMul, call.Args...)
+					from := f.op(call, 3*costBigCall, 2*costMul, call.Args...)
+					for _, l := range n.Lhs {
+						f.assignFrom(l, from)
+					}
+					break
 				}
-				for _, l := range n.Lhs {
-					f.assignFrom(l, from)
+				from := f.callResults(n.Rhs[0])
+				for i, l := range n.Lhs {
+					f.assignFrom(l, nth(from, i))
 				}
 			}
 		case *ast.ValueSpec:
+			var from []int
+			if len(n.Values) == 1 && len(n.Names) > 1 {
+				from = f.callResults(n.Values[0])
+			}
 			for i, id := range n.Names {
 				if len(n.Values) == len(n.Names) {
 					f.assign(id, n.Values[i])
 				} else if len(n.Values) > 0 {
-					f.assignFrom(id, noPair)
+					f.assignFrom(id, nth(from, i))
 				}
 			}
 		case *ast.IncDecStmt:
@@ -461,14 +581,21 @@ func (f *pairFlow) walk(n ast.Node) {
 			if len(n.Results) == 0 {
 				f.returned()
 			}
-			for _, r := range n.Results {
-				f.leave(r)
+			if len(n.Results) == 1 && len(f.to) > 1 {
+				from := f.callResults(n.Results[0])
+				for i, to := range f.to {
+					f.pass(nth(from, i), to, costLeave, costSplit)
+				}
+				break
+			}
+			for i, r := range n.Results {
+				f.leave(r, nth(f.to, i))
 			}
 		case *ast.FuncLit:
 			if f.used[n] { // called here
-				f.function(n.Type.Params, n.Type.Results, n.Body)
+				f.function(n.Type.Params, n.Type.Results, n.Body, nil)
 			} else {
-				f.loop(func() { f.function(n.Type.Params, n.Type.Results, n.Body) })
+				f.loop(func() { f.function(n.Type.Params, n.Type.Results, n.Body, nil) })
 			}
 			return false
 		case *ast.Field, *ast.SelectorExpr:
@@ -515,7 +642,7 @@ func rangeIntVar(info *types.Info, n *ast.RangeStmt, split map[*types.Var]bool) 
 
 func (f *pairFlow) loop(body func()) {
 	w := f.w
-	f.w = min(w*loopWeight, maxWeight)
+	f.w = min(w*loopWeight, f.max)
 	body()
 	f.w = w
 }
@@ -598,8 +725,15 @@ func (f *pairFlow) expr(e ast.Expr) {
 			f.op(e, costBigCall, 2*costOp, e.Args[0])
 		}
 		if tv := f.info.Types[e.Fun]; !tv.IsType() && !tv.IsBuiltin() {
-			for _, a := range e.Args {
-				f.leave(a)
+			c := f.callConv(e)
+			if c == nil {
+				c = &convention{recv: noPair}
+			}
+			if sel, ok := unparen(e.Fun).(*ast.SelectorExpr); ok && c.recv != noPair {
+				f.leave(sel.X, c.recv)
+			}
+			for i, a := range e.Args {
+				f.leave(a, nth(c.params, i))
 			}
 		}
 	}

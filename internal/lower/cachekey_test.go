@@ -24,6 +24,8 @@ var covered = map[string]bool{
 	"syncOnly": true, "SyncOnly": true,
 	"boxed":     true,
 	"hot":       true,
+	"pairSigs":  true,
+	"callSig":   true,
 	"linkPulls": true, "linkProvides": true,
 	"std": true, "Deps": true,
 	"TracksGoroutines": true, "awaitMain": true, "usesPull": true, "StdFixed": true,

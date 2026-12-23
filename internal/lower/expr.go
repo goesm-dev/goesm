@@ -1613,6 +1613,9 @@ func (fe *funcEmitter) call(e *ast.CallExpr) string {
 	if l, ok := fe.lowRotate(e); ok {
 		return fe.mark(e) + l.exact(intInfo{bits: 32})
 	}
+	if s, ok := fe.pairCallValue(e); ok {
+		return s
+	}
 	sig := under(fe.info.TypeOf(e.Fun)).(*types.Signature)
 	args := fe.args(e, sig)
 	var callee string
@@ -2066,43 +2069,56 @@ func returnsPointer(info *types.Info, call *ast.CallExpr) bool {
 func (fe *funcEmitter) args(e *ast.CallExpr, sig *types.Signature) string {
 	params := sig.Params()
 	n := params.Len()
-	paramType := func(i int) types.Type {
-		if sig.Variadic() && i >= n-1 {
-			if e.Ellipsis.IsValid() {
-				return params.At(n - 1).Type()
-			}
-			return params.At(n - 1).Type().(*types.Slice).Elem()
-		}
-		return params.At(i).Type()
-	}
-	var variadicElemTS string
-	if sig.Variadic() {
-		variadicElemTS = fe.ts(params.At(n - 1).Type().(*types.Slice).Elem())
-	}
-	var vals []string
 	if len(e.Args) == 1 { // f(g()) with g returning several results
 		if tt, ok := fe.info.TypeOf(e.Args[0]).(*types.Tuple); ok {
 			t := fe.tmp()
 			var parts []string
 			for i := 0; i < tt.Len(); i++ {
-				parts = append(parts, fe.convert(tupleElem(t, i, true), tt.At(i).Type(), paramType(i)))
+				parts = append(parts, fe.convert(tupleElem(t, i, true), tt.At(i).Type(), paramType(e, sig, i)))
 			}
 			if sig.Variadic() {
-				fixed := parts[:n-1]
-				rest := parts[n-1:]
-				parts = append(fixed, "$rt.sliceLit<"+variadicElemTS+">(["+strings.Join(rest, ", ")+"])")
+				parts = append(parts[:n-1], fe.variadicArg(sig, parts[n-1:]))
 			}
 			anys := strings.TrimSuffix(strings.Repeat("any, ", len(parts)), ", ")
 			return fmt.Sprintf("...((%s: any): [%s] => [%s])(%s)", t, anys, strings.Join(parts, ", "), fe.expr(e.Args[0]))
 		}
 	}
+	return strings.Join(fe.argValues(e, sig, func(_ int, _ ast.Expr, _ types.Type, v func() string) string { return v() }), ", ")
+}
+
+// paramType is the type of the i-th argument of the call e of a function
+// with signature sig.
+func paramType(e *ast.CallExpr, sig *types.Signature, i int) types.Type {
+	params := sig.Params()
+	if n := params.Len(); sig.Variadic() && i >= n-1 {
+		if e.Ellipsis.IsValid() {
+			return params.At(n - 1).Type()
+		}
+		return params.At(n - 1).Type().(*types.Slice).Elem()
+	}
+	return params.At(i).Type()
+}
+
+// variadicArg is the slice of the variadic arguments vals.
+func (fe *funcEmitter) variadicArg(sig *types.Signature, vals []string) string {
+	elem := fe.ts(sig.Params().At(sig.Params().Len() - 1).Type().(*types.Slice).Elem())
+	return "$rt.sliceLit<" + elem + ">([" + strings.Join(vals, ", ") + "])"
+}
+
+// argValues lowers the arguments of a call that is not f(g()). arg gets each
+// argument a for a parameter of type t with v, which lowers it as usual.
+func (fe *funcEmitter) argValues(e *ast.CallExpr, sig *types.Signature, arg func(i int, a ast.Expr, t types.Type, v func() string) string) []string {
+	var vals []string
+	n := sig.Params().Len()
 	share := fe.pe.prog.ShareArgs(fe.info, e) // sharearg.go
 	for i, a := range e.Args {
-		if share&(1<<i) != 0 {
-			vals = append(vals, fe.convert(fe.expr(a), fe.info.TypeOf(a), paramType(i)))
-			continue
-		}
-		vals = append(vals, fe.valueOf(a, paramType(i)))
+		t := paramType(e, sig, i)
+		vals = append(vals, arg(i, a, t, func() string {
+			if share&(1<<i) != 0 {
+				return fe.convert(fe.expr(a), fe.info.TypeOf(a), t)
+			}
+			return fe.valueOf(a, t)
+		}))
 	}
 	if sig.Variadic() && !e.Ellipsis.IsValid() {
 		fixed := vals
@@ -2113,10 +2129,10 @@ func (fe *funcEmitter) args(e *ast.CallExpr, sig *types.Signature) string {
 		if len(rest) == 0 {
 			vals = append(fixed, "null")
 		} else {
-			vals = append(fixed, "$rt.sliceLit<"+variadicElemTS+">(["+strings.Join(rest, ", ")+"])")
+			vals = append(fixed, fe.variadicArg(sig, rest))
 		}
 	}
-	return strings.Join(vals, ", ")
+	return vals
 }
 
 func (fe *funcEmitter) conversion(e *ast.CallExpr, to types.Type) string {

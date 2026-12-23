@@ -615,7 +615,20 @@ func (pe *pkgEmitter) emitFuncDecl(file *ast.File, fd *ast.FuncDecl) {
 		w.ln("%sfunction %s(%s): any { return %s($natives.%s as any)(%s)%s; }", pe.tab.mark(fd.Pos()), name, strings.Join(ps, ", "), open, native, strings.Join(as, ", "), close)
 		return
 	}
-	pe.emitFuncBody(w, file, fd, fn, name, nil)
+	if s := pe.prog.pairSigs[fn]; s != nil {
+		// The function on halves, and the function with BigInts for those
+		// that do not call it by its name (pairsig.go).
+		switch {
+		case fd.Recv != nil:
+			pe.export(name+"$h", name+pe.prog.goMethodSuffix(fn)+"$h")
+		case fn.Exported():
+			pe.export(name+"$h", pe.prog.goName(fn)+"$h")
+		}
+		pe.emitFuncBody(w, file, fd, fn, name+"$h", nil)
+		pe.emitPairWrapper(w, fd, fn, name, s)
+	} else {
+		pe.emitFuncBody(w, file, fd, fn, name, nil)
+	}
 	if pe.prog.HasClone(fn) {
 		// The synchronous clone, for the calls whose arguments do not
 		// block (paramsync.go).
@@ -638,7 +651,8 @@ func (pe *pkgEmitter) emitFuncDecl(file *ast.File, fd *ast.FuncDecl) {
 }
 
 // emitFuncBody emits the function fd declares as name: the function
-// itself, or, with assume set to it, its synchronous clone.
+// itself, on halves if it takes or returns them, or, with assume set to it,
+// its synchronous clone.
 func (pe *pkgEmitter) emitFuncBody(w *writer, file *ast.File, fd *ast.FuncDecl, fn *types.Func, name string, assume *types.Func) {
 	sig := fn.Signature()
 	fe := pe.newFuncEmitter(w, sig)
@@ -646,6 +660,7 @@ func (pe *pkgEmitter) emitFuncBody(w *writer, file *ast.File, fd *ast.FuncDecl, 
 	fe.recoverTok = fn.Origin().FullName()
 	fe.async = assume == nil && pe.prog.IsAsync(fn)
 	fe.assume = assume
+	fe.own = pe.prog.pairSigs[fn]
 	fe.syncOnly = pe.prog.SyncOnly(fn)
 
 	var params []string
@@ -665,9 +680,16 @@ func (pe *pkgEmitter) emitFuncBody(w *writer, file *ast.File, fd *ast.FuncDecl, 
 	if fd.Recv != nil {
 		recvField = fd.Recv
 	}
-	params = append(params, fe.paramList(recvField, sig.Recv())...)
-	params = append(params, fe.paramList(fd.Type.Params, nil)...)
+	var recvPair, paramPairs []bool
+	if fe.own != nil {
+		recvPair, paramPairs = []bool{fe.own.recv}, fe.own.params
+	}
+	params = append(params, fe.paramList(recvField, sig.Recv(), recvPair)...)
+	params = append(params, fe.paramList(fd.Type.Params, nil, paramPairs)...)
 	ret := fe.resultTSType(sig, fe.async)
+	if fe.own != nil && len(fe.own.results) > 0 && fe.own.results[0] {
+		ret = "number"
+	}
 	asyncKw := ""
 	if fe.async {
 		asyncKw = "async "
@@ -682,7 +704,9 @@ func (pe *pkgEmitter) emitFuncBody(w *writer, file *ast.File, fd *ast.FuncDecl, 
 	pe.inBounds, pe.hdrLoops = inBoundsIndices(pe.info, fd.Body)
 	pe.scalar = pe.scalarRangeVars(fd.Body)
 	pe.moved = pe.movedVars(fd)
-	pe.split, pe.pairs = split64Vars(pe.info, fd.Recv, fd.Type.Params, fd.Type.Results, fd.Body, pe.prog.boxed, pe.prog.hot[fn], pe.prog.split64)
+	pe.split, pe.pairs = split64Vars(pe.info, fd, pe.prog.boxed, pe.prog.hot[fn], fe.own.conv(), func(call *ast.CallExpr) *convention {
+		return pe.prog.callSig(pe.info, call).conv()
+	}, pe.prog.split64)
 	pe.int32s = int32Vars(pe.info, fd, pe.prog.boxed, pe.pairs)
 	pe.strBytes, pe.strMarshal = stringBytesVars(pe.info, fd.Body, pe.prog.boxed, fe.callBlocks)
 	pe.freshIfaces = freshIfaceVars(pe.info, fd.Body)

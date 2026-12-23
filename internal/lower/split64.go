@@ -151,17 +151,21 @@ func (fe *funcEmitter) splitDecl(v *types.Var, val string) string {
 }
 
 // splitParams declares the halves of the split parameters of l.
-func (fe *funcEmitter) splitParams(l *ast.FieldList) {
-	if l == nil || fe.pe.split == nil {
+//
+// pairs says which arrive as halves.
+func (fe *funcEmitter) splitParams(l *ast.FieldList, pairs []bool) {
+	if fe.pe.split == nil {
 		return
 	}
-	for _, f := range l.List {
-		for _, id := range f.Names {
+	i := 0
+	eachParam(l, func(id *ast.Ident) {
+		if id != nil && !(i < len(pairs) && pairs[i]) {
 			if v, ok := fe.info.Defs[id].(*types.Var); ok && fe.isSplit(v) {
 				fe.w.ln("let %s;", fe.splitDecl(v, fe.nameOf(v)))
 			}
 		}
-	}
+		i++
+	})
 }
 
 // splitStmt lowers a statement assigning a split variable, reporting
@@ -172,8 +176,11 @@ func (fe *funcEmitter) splitStmt(s ast.Stmt, m string) bool {
 	}
 	switch s := s.(type) {
 	case *ast.AssignStmt:
-		if len(s.Lhs) == 2 && len(s.Rhs) == 1 {
-			return fe.pairAssign2(s, m)
+		if len(s.Lhs) == 2 && len(s.Rhs) == 1 && fe.pairAssign2(s, m) {
+			return true
+		}
+		if len(s.Rhs) == 1 && fe.assignPairs(s.Tok, s.Lhs, s.Rhs[0], m) {
+			return true
 		}
 		if len(s.Lhs) != len(s.Rhs) {
 			return false
@@ -217,7 +224,11 @@ func (fe *funcEmitter) splitStmt(s ast.Stmt, m string) bool {
 		}
 		vs := gd.Specs[0].(*ast.ValueSpec)
 		if len(vs.Names) != 1 {
-			return false
+			var lhs []ast.Expr
+			for _, id := range vs.Names {
+				lhs = append(lhs, id)
+			}
+			return len(vs.Values) == 1 && fe.assignPairs(token.DEFINE, lhs, vs.Values[0], fe.mark(vs))
 		}
 		v := fe.splitVar(vs.Names[0])
 		if v == nil {
@@ -698,6 +709,8 @@ func (g *pairGen) expr(e ast.Expr) (string, string) {
 			return g.bits(x)
 		case pairMinMax:
 			return g.minMax(x)
+		case pairNone:
+			return g.result(g.call(x, g.fe.callSig(x)))
 		}
 	case *ast.UnaryExpr:
 		h, l := g.expr(x.X)

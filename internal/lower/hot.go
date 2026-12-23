@@ -5,40 +5,51 @@ import (
 	"go/types"
 )
 
-// findHot finds the functions computing on int64 or uint64 that may run many
-// times: those called in a loop, by themselves, or by such a function. The
-// code of a value on two halves is faster but longer, so outside loops,
-// split64Vars only uses it in these.
+// maxHeat is the highest level findHot tells apart.
+const maxHeat = 5
+
+// findHot estimates how often the functions run: heat is the number of loops
+// around the deepest call of a function, through its callers. The code of a
+// value on two halves is faster but longer, so outside loops, split64Vars
+// only uses it in the functions computing on int64 or uint64 that may run
+// many times (hot), and findPairSigs weights each function by its heat.
 //
 // A method called through an interface counts as every method of the name,
-// and a function used as a value as called in a loop. JavaScript is taken to
-// call the exported functions of an entry once.
+// and a function used as a value as called in a loop, as is one that calls
+// itself. JavaScript is taken to call the exported functions of an entry
+// once.
 func (p *Program) findHot() {
 	p.hot = map[*types.Func]bool{}
-	// calls are the functions, or names of interface methods, that each
-	// function calls.
-	calls := map[any][]any{}
-	hot := map[any]bool{}
+	p.heat = map[*types.Func]int{}
+	p.uses64 = map[*types.Func]bool{}
+	p.methodHeat = map[string]int{}
+	p.valueHeat = map[*types.Func]int{}
+	type call struct {
+		callee any // a *types.Func or the name of an interface method
+		depth  int
+		value  bool
+	}
+	calls := map[*types.Func][]call{}
+	heat := map[any]int{}
 	var work []any
-	heat := func(key any) {
-		if !hot[key] {
-			hot[key] = true
+	raise := func(key any, to int, value bool) {
+		to = min(to, maxHeat)
+		if fn, ok := key.(*types.Func); ok && value {
+			p.valueHeat[fn] = max(p.valueHeat[fn], to)
+		}
+		if to > heat[key] {
+			heat[key] = to
 			work = append(work, key)
 		}
 	}
 	methods := map[string][]*types.Func{}
-	uses64 := map[*types.Func]bool{}
 	for _, pkg := range p.Pkgs {
 		for _, f := range pkg.Syntax {
 			for _, d := range f.Decls {
 				fd, ok := d.(*ast.FuncDecl)
 				if !ok {
 					// Variable initializers run once, but not their literals.
-					h := &heatWalk{info: pkg.TypesInfo, call: func(callee any, loop bool) {
-						if loop {
-							heat(callee)
-						}
-					}}
+					h := &heatWalk{info: pkg.TypesInfo, call: raise}
 					h.walk(d, 0)
 					continue
 				}
@@ -52,15 +63,15 @@ func (p *Program) findHot() {
 				if fd.Recv != nil {
 					methods[fn.Name()] = append(methods[fn.Name()], fn)
 				}
-				h := &heatWalk{info: pkg.TypesInfo, call: func(callee any, loop bool) {
-					if loop || callee == any(fn) {
-						heat(callee)
-					} else {
-						calls[fn] = append(calls[fn], callee)
+				h := &heatWalk{info: pkg.TypesInfo, call: func(callee any, depth int, value bool) {
+					if callee == any(fn) {
+						depth = max(depth, 1)
 					}
+					calls[fn] = append(calls[fn], call{callee, depth, value})
+					raise(callee, depth, value)
 				}}
 				h.walk(fd.Body, 0)
-				uses64[fn] = h.uses64
+				p.uses64[fn] = h.uses64
 			}
 		}
 	}
@@ -69,24 +80,35 @@ func (p *Program) findHot() {
 		work = work[:len(work)-1]
 		if name, ok := key.(string); ok {
 			for _, fn := range methods[name] {
-				heat(fn)
+				raise(fn, heat[name], false)
 			}
 			continue
 		}
 		fn := key.(*types.Func)
-		if uses64[fn] {
-			p.hot[fn] = true
+		for _, c := range calls[fn] {
+			if c.callee != any(fn) {
+				raise(c.callee, heat[fn]+c.depth, c.value)
+			}
 		}
-		for _, callee := range calls[fn] {
-			heat(callee)
+	}
+	for key, h := range heat {
+		switch key := key.(type) {
+		case string:
+			p.methodHeat[key] = h
+		case *types.Func:
+			p.heat[key] = h
+			if p.uses64[key] {
+				p.hot[key] = true
+			}
 		}
 	}
 }
 
-// heatWalk finds the calls in a function and whether they are in a loop.
+// heatWalk finds the calls in a function and the number of loops around
+// them, and the functions used as values.
 type heatWalk struct {
 	info   *types.Info
-	call   func(callee any, loop bool)
+	call   func(callee any, depth int, value bool)
 	uses64 bool
 	callee map[ast.Expr]bool // the functions of the calls
 }
@@ -123,7 +145,7 @@ func (h *heatWalk) walk(n ast.Node, depth int) {
 					h.callee = map[ast.Expr]bool{}
 				}
 				h.callee[identOf(funcIdent(fun))] = true
-				h.use(fn, depth > 0)
+				h.use(fn, depth, false)
 			}
 		case *ast.FuncLit:
 			h.walk(n.Body, depth+1)
@@ -132,7 +154,7 @@ func (h *heatWalk) walk(n ast.Node, depth int) {
 			switch obj := h.info.Uses[n].(type) {
 			case *types.Func:
 				if !h.callee[n] {
-					h.use(obj, true)
+					h.use(obj, depth+1, true)
 				}
 			case *types.Var:
 				h.uses64 = h.uses64 || isSplitType(obj.Type())
@@ -147,10 +169,10 @@ func (h *heatWalk) walk(n ast.Node, depth int) {
 	})
 }
 
-func (h *heatWalk) use(fn *types.Func, loop bool) {
+func (h *heatWalk) use(fn *types.Func, depth int, value bool) {
 	if r := fn.Signature().Recv(); r != nil && types.IsInterface(r.Type()) {
-		h.call(fn.Name(), loop)
+		h.call(fn.Name(), depth, value)
 		return
 	}
-	h.call(fn.Origin(), loop)
+	h.call(fn.Origin(), depth, value)
 }

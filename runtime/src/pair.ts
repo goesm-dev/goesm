@@ -71,9 +71,32 @@ export function intHi(x: number): number {
   return (x | 0) === x ? x >> 31 : Math.floor(x / 4294967296) | 0;
 }
 
-function pair(hi: number, lo: number): number {
+export function pair(hi: number, lo: number): number {
   $W[HI] = hi;
   return lo;
+}
+
+// bigU64 and bigI64 are the BigInts of the pair whose low half a function
+// just returned.
+export function bigU64(lo: number): bigint {
+  return pairU64($W[HI], lo);
+}
+export function bigI64(lo: number): bigint {
+  return pairI64($W[HI], lo);
+}
+
+// The results after the first of a Go function that returns some as halves:
+// what $R is for its other results (results.ts).
+const $H = /* @__PURE__ */ new Int32Array(16);
+export function setR(i: number, hi: number, lo: number): void {
+  $H[2 * i] = hi;
+  $H[2 * i + 1] = lo;
+}
+export function hiR(i: number): number {
+  return $H[2 * i];
+}
+export function loR(i: number): number {
+  return $H[2 * i + 1];
 }
 
 // ---- shifts by a variable count, rotation, bits

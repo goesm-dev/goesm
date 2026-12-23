@@ -2110,6 +2110,10 @@ func (fe *funcEmitter) passCall(call *ast.CallExpr) string {
 func (fe *funcEmitter) returnStmt(s *ast.ReturnStmt) {
 	w := fe.w
 	m := fe.mark(s)
+	if fe.own != nil && slices.Contains(fe.own.results, true) {
+		fe.pairReturn(s, m)
+		return
+	}
 	if fe.passThrough(s) {
 		w.ln("%sreturn %s;", m, fe.passCall(unparen(s.Results[0]).(*ast.CallExpr)))
 		return
