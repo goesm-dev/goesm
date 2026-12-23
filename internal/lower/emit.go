@@ -293,10 +293,8 @@ func (pe *pkgEmitter) leftOut(fd *ast.FuncDecl) bool {
 	case "net/http":
 		return fd.Recv != nil && transportDials[pe.info.Defs[fd.Name].(*types.Func).FullName()] && !pe.prog.HTTPDialers()
 	case "regexp":
-		switch fd.Name.Name {
-		case "compileGo", "findText", "findGo", "quote", "compileError":
-			return pe.prog.RegexpOnlyJS()
-		}
+		fn, ok := pe.info.Defs[fd.Name].(*types.Func)
+		return ok && regexpLeftOut[fn.FullName()] && pe.prog.RegexpOnlyJS()
 	}
 	return false
 }
