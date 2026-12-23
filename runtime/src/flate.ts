@@ -19,7 +19,7 @@ const counts = /* @__PURE__ */ new Int32Array(16);
 const codes = /* @__PURE__ */ new Int32Array(16);
 
 // reverse returns the lowest n of 16 bits of x in the opposite order.
-function reverse(x: number, n: number): number {
+export function reverse(x: number, n: number): number {
   x = ((x & 0x5555) << 1) | ((x >> 1) & 0x5555);
   x = ((x & 0x3333) << 2) | ((x >> 2) & 0x3333);
   x = ((x & 0x0f0f) << 4) | ((x >> 4) & 0x0f0f);
