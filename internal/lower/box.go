@@ -10,12 +10,13 @@ import (
 // the value v ($rt.Iface), and an interface method call is a call of its
 // method "$" + key with the interface value as the first argument (icall).
 // For a type that has methods called through interfaces, the lowering emits
-// the class of its interface values, and $rt.setBox puts the type's method
-// table functions on its prototype: each call site sees one class per
-// dynamic type, whose methods engines resolve and inline as they do a
-// method of a JS class. The interface values of other types (generic or
-// unnamed types, the runtime's) are plain Ifaces, whose "$" + key methods
-// (set by $rt.addMethods) call through the type's method table.
+// the class of its interface values, and the functions of the type's method
+// table are put on its prototype when the table is made: each call site sees
+// one class per dynamic type, whose methods engines resolve and inline as
+// they do a method of a JS class. The interface values of other types
+// (generic or unnamed types, the runtime's) are plain Ifaces, whose "$" + key
+// methods call through the type's method table, as those of a box class do
+// until the table is made ($rt.defined).
 //
 // The interface value of a struct type is flat where it can be: a struct
 // object of a subclass of the type's class, whose prototype has t and a v
@@ -25,7 +26,7 @@ import (
 // (self): the struct class's prototype has t, v and the methods of the
 // pointer type, and the conversion allocates nothing. A struct with a field
 // named t or v has boxes holding the value, as other types do; their
-// methods unwrap it ($rt.setBox).
+// methods unwrap it ($rt.setMethods).
 //
 // Box classes are named N$$box and N$$pbox (for *N): method functions are
 // N$M, and Go names do not begin with $.
@@ -35,17 +36,6 @@ type boxInfo struct {
 	name string // the class name, in the defining package
 	flat bool   // the box is a struct object of its own
 	self bool   // the box of a pointer is the struct object pointed to
-}
-
-// mode is the box kind $rt.setBox takes.
-func (b *boxInfo) mode() int {
-	switch {
-	case b.flat:
-		return 1
-	case b.self:
-		return 2
-	}
-	return 0
 }
 
 type boxKey struct {
@@ -127,22 +117,19 @@ func boxMethodProp(key string) string {
 }
 
 // emitBoxes emits the box classes of named and *named, defined in this
-// package, and registers them in the type's initializer w (non-generic
-// types only). A flat box's class is emitted with the struct class
-// (emitStructClass).
-func (pe *pkgEmitter) emitBoxes(w *writer, name string, named *types.Named) {
-	for _, T := range []types.Type{named, types.NewPointer(named)} {
+// package (non-generic types only), and returns their names, or "undefined"
+// for a type without one. A flat box's class is emitted with the struct
+// class (emitStructClass).
+func (pe *pkgEmitter) emitBoxes(name string, named *types.Named) (box, ptrBox string) {
+	cls := [2]string{"undefined", "undefined"}
+	for i, T := range []types.Type{named, types.NewPointer(named)} {
 		b := pe.boxOf(T)
 		if b == nil {
 			continue
 		}
-		desc := name + "$type"
-		if _, ok := T.(*types.Pointer); ok {
-			desc = "$rt.ptrTo(" + desc + ")"
-		}
-		cls := b.name
+		cls[i] = b.name
 		if b.self {
-			cls = name // the struct class
+			cls[i] = name // the struct class
 		} else if !b.flat {
 			cw := newWriter(pe.tab)
 			cw.ln("class %s {", b.name)
@@ -154,8 +141,8 @@ func (pe *pkgEmitter) emitBoxes(w *writer, name string, named *types.Named) {
 			cw.ln("}")
 			pe.classes.append(cw)
 		}
-		w.ln("$rt.setBox(%s, %s, %d);", desc, cls, b.mode())
 	}
+	return cls[0], cls[1]
 }
 
 // boxValue boxes s, a value of type from (copied) that has box b, into an
