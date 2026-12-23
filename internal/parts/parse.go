@@ -126,14 +126,10 @@ func (m *module) add(s *stmt) error {
 		}
 		s.effect = s.init != 0 && s.name != "$goesm" && !m.pure(s)
 		if s.init != 0 && m.text(s.init) == "$rt" {
-			s.defines = m.text(s.init+2) == "defined"
-			s.generic = m.text(s.init+2) == "generic"
+			s.defines = m.text(s.init+2) == "defined" || m.text(s.init+2) == "generic"
 		}
 	default:
 		s.effect = true
-		if t == "$rt" && m.text(s.first+2) == "flushTypes" {
-			s.effect, s.flush = false, true
-		}
 	}
 	if s.name != "" {
 		if m.names[s.name] != nil {
@@ -274,9 +270,6 @@ func (p *program) link(m *module) error {
 		delete(m.locals, d.locals[0])
 	}
 	for _, s := range m.stmts {
-		if s.flush {
-			continue
-		}
 		m.scanUses(s)
 		for _, n := range s.uses {
 			if to := m.names[n]; to != nil && to != s && n != "$ir" {
@@ -432,7 +425,7 @@ var (
 // variable that changes or an export of a JavaScript module, which may
 // change too, stays with the initialization of the package.
 func (m *module) movable(s *stmt) bool {
-	if s.init == 0 || s.defines || s.generic || !strings.Contains(m.src[m.toks[s.init-1].end:m.toks[s.init].start], "@__PURE__") {
+	if s.init == 0 || s.defines || !strings.Contains(m.src[m.toks[s.init-1].end:m.toks[s.init].start], "@__PURE__") {
 		return true // a literal, or a function that is not called
 	}
 	if s.name == "$jsm" {

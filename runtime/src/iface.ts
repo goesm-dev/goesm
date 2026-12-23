@@ -30,7 +30,7 @@ export function boxOf(t: Type, v: any): Iface {
   switch (t.boxMode) {
     case BoxMode.Flat: return B.$of(v);
     // A pointer may also be an object of the runtime's (a *rtype is a Type).
-    case BoxMode.Self: return v !== null && v.t === t ? v : new (holderOf(t))(t, v);
+    case BoxMode.Self: return v === null ? new Iface(t, v) : v.t === t ? v : new (holderOf(t))(t, v);
   }
   return new B(t, v);
 }

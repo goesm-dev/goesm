@@ -11,15 +11,14 @@ class Item {
   declare Name: string;
   constructor($Name: string) { this.Name = $Name; }
 }
-const Item$type: $rt.Type = /* @__PURE__ */ $rt.defined("app/lib", "Item", () => {
-  $rt.setUnderlying(Item$type, $rt.structOf([["Name", $rt.tString]], Item), Item);
-});
+const Item$type: $rt.Type = /* @__PURE__ */ $rt.defined("app/lib", "Item", () => $rt.structOf([["Name", $rt.tString]], Item),
+  undefined, Item
+);
 class Other {
 }
-const Other$type: $rt.Type = /* @__PURE__ */ $rt.defined("app/lib", "Other", () => {
-  $rt.setUnderlying(Other$type, $rt.structOf([]), Other);
-});
-$rt.flushTypes(); // the defined types' underlying types and methods
+const Other$type: $rt.Type = /* @__PURE__ */ $rt.defined("app/lib", "Other", () => $rt.structOf([]),
+  undefined, Other
+);
 const $t1 = /* @__PURE__ */ (() => $rt.ptrTo(Item$type))();
 let hits: number = 0;
 function Hit(): number {
@@ -92,10 +91,9 @@ export { Item, Hit, Item as $_Item, label as $_label };
 // goesm header
 import * as $rt from "../@goesm/runtime/index.ts";
 import { $_Item as Item, $_label as label } from "./lib.ts";
-const Item$type: $rt.Type = /* @__PURE__ */ $rt.defined("app/lib", "Item", () => {
-  $rt.setUnderlying(Item$type, $rt.structOf([["Name", $rt.tString]], Item), Item);
-});
-$rt.flushTypes(); // the defined types' underlying types and methods
+const Item$type: $rt.Type = /* @__PURE__ */ $rt.defined("app/lib", "Item", () => $rt.structOf([["Name", $rt.tString]], Item),
+  undefined, Item
+);
 const $t1 = /* @__PURE__ */ (() => $rt.ptrTo(Item$type))();
 function Label(it: Item): string {
   return label(it);
@@ -117,10 +115,9 @@ export { Print };
 import * as $rt from "../@goesm/runtime/index.ts";
 class Other {
 }
-const Other$type: $rt.Type = /* @__PURE__ */ $rt.defined("app/lib", "Other", () => {
-  $rt.setUnderlying(Other$type, $rt.structOf([]), Other);
-});
-$rt.flushTypes(); // the defined types' underlying types and methods
+const Other$type: $rt.Type = /* @__PURE__ */ $rt.defined("app/lib", "Other", () => $rt.structOf([]),
+  undefined, Other
+);
 function Unused(): $rt.Iface {
   return $rt.iface(Other$type, new Other());
 }

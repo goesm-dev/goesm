@@ -8,6 +8,8 @@ import (
 	"strings"
 	"unicode/utf16"
 	"unicode/utf8"
+
+	"github.com/goesm-dev/goesm/internal/sourcemap"
 )
 
 var jsReserved = map[string]bool{}
@@ -147,10 +149,13 @@ func formatFloat(f float64) string {
 // tpScope maps type parameters in scope to the JS names of their runtime
 // type descriptors (generic code receives descriptors as dictionary
 // parameters). inline disables hoisting of descriptor expressions, needed in
-// code that may run before hoisted constants are initialised.
+// code that may run before hoisted constants are initialised. lazy is for
+// expressions that are evaluated when something looks into a type, if at all
+// (see lazyTypes).
 type tpScope struct {
 	names  map[*types.TypeParam]string
 	inline bool
+	lazy   bool
 	// ts are type parameters declared as TypeScript type parameters of
 	// the enclosing class (they have no dictionary variable).
 	ts map[*types.TypeParam]bool
@@ -162,7 +167,7 @@ func (s tpScope) with(tp *types.TypeParam, name string) tpScope {
 		m[k] = v
 	}
 	m[tp] = name
-	return tpScope{names: m, inline: s.inline, ts: s.ts}
+	return tpScope{names: m, inline: s.inline, lazy: s.lazy, ts: s.ts}
 }
 
 var basicDesc = map[types.BasicKind]string{
@@ -202,16 +207,114 @@ func (pe *pkgEmitter) typeDesc(t types.Type, tp tpScope) string {
 		}
 		return d
 	}
+	name := pe.typeConst(t)
+	if tp.lazy {
+		return name + string(markType)
+	}
+	pe.eagerTypes[name] = true
+	return name
+}
+
+// The descriptors of unnamed types are constants of the module. Most of them
+// only occur in the fields of structs, in the signatures of methods and in
+// other types, which a run rarely looks into: such a constant is a function
+// that makes the descriptor, const $t1 = () => $rt.funcOf([], [], false),
+// and is called where it occurs. A constant that other code uses holds the
+// descriptor, as does that of a struct type. Which one it is is known at the end of the package, so until
+// lazyTypes a markType follows each use in the first kind of place, and the
+// expression in the definition is between markDef and markDefEnd.
+const (
+	markType   = '\x02'
+	markDef    = '\x03'
+	markDefEnd = '\x04'
+)
+
+// lazyTypes resolves the marks of typeDesc in w.
+func (pe *pkgEmitter) lazyTypes(w *writer) {
+	s := w.buf.String()
+	if !strings.ContainsAny(s, "\x02\x03") {
+		return
+	}
+	maps := w.maps
+	w.buf, w.line, w.col, w.maps = strings.Builder{}, 0, 0, nil
+	end := ""
+	for line, l := range strings.SplitAfter(s, "\n") {
+		col := 0 // of l, without the marks and in UTF-16 units like those of maps
+		text := func(t string) {
+			for len(maps) > 0 && maps[0].line == line && maps[0].col <= col+sourcemap.UTF16Len(t) {
+				w.maps = append(w.maps, genMapping{w.line, w.col + maps[0].col - col, maps[0].pos})
+				maps = maps[1:]
+			}
+			col += sourcemap.UTF16Len(t)
+			w.write(t)
+		}
+		for {
+			i := strings.IndexAny(l, "\x02\x03\x04")
+			if i < 0 {
+				text(l)
+				break
+			}
+			text(l[:i])
+			switch l[i] {
+			case markType:
+				if !pe.eagerTypes[l[lastIdent(l[:i]):i]] {
+					w.write("()")
+				}
+			case markDef: // const $t1 = ...
+				if pe.eagerTypes[strings.Fields(l)[1]] {
+					w.write("/* @__PURE__ */ (() => ")
+					end = ")()"
+				} else {
+					w.write("() => ")
+					end = ""
+				}
+			case markDefEnd:
+				w.write(end)
+			}
+			l = l[i+1:]
+			col++
+		}
+	}
+}
+
+// lastIdent returns where the identifier at the end of s starts.
+func lastIdent(s string) int {
+	i := len(s)
+	for i > 0 && isIdentByte(s[i-1]) {
+		i--
+	}
+	return i
+}
+
+// sigDesc returns the descriptor of a method's signature for a method table
+// (MethodTable in runtime/src/types.ts), or a function that makes it.
+func (pe *pkgEmitter) sigDesc(sig *types.Signature, tp tpScope) string {
+	if tp.inline || hasTypeParam(sig) {
+		return "() => " + pe.typeDesc(sig, tp)
+	}
+	return pe.typeConst(sig)
+}
+
+// typeConst returns the name of the constant for the unnamed type t, which
+// it defines on first use.
+func (pe *pkgEmitter) typeConst(t types.Type) string {
 	if name, ok := pe.typeConsts.At(t).(string); ok {
 		return name
 	}
+	tp := tpScope{lazy: true}
 	expr := pe.buildDesc(t, tp)
 	name := pe.fresh("t")
 	pe.typeConsts.Set(t, name)
+	if _, ok := t.(*types.Struct); ok {
+		// The runtime finds the type of an object by its class, for unsafe
+		// pointers, also if nothing looked into a type that contains it.
+		pe.eagerTypes[name] = true
+	}
 	if !promotedMethods(t) {
-		pe.consts.ln("const %s = /* @__PURE__ */ (() => %s)();", name, expr)
+		pe.consts.ln("const %s = %c%s%c;", name, markDef, expr, markDefEnd)
 		return name
 	}
+	pe.eagerTypes[name] = true
 	// The method table is set up in the const's pure initializer, so that
 	// bundlers drop the type with the methods it keeps if nothing refers to
 	// it, unless a method signature refers to t itself: the table then

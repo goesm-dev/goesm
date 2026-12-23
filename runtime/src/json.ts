@@ -1352,8 +1352,8 @@ function shadowErrors(): JSONErrors {
     const methods: Record<string, [(recv: any) => any, Type]> = { Error: [error, tErrMsg] };
     if (unwrap) methods.Unwrap = [(e: any) => e.Err, funcOf([], [errorType], false)];
     const pt = ptrTo(t);
-    addMethods(pt, methods);
     setBox(pt, ctor, BoxMode.Self);
+    addMethods(pt, methods);
     return pt;
   };
   const tSyntax = def("SyntaxError", SyntaxError, [["msg", tString], ["Offset", tInt64]], (e) => e.msg, false);

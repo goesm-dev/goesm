@@ -17,7 +17,7 @@ import (
 func (p *program) findEvaluated() {
 	for _, m := range p.order {
 		for _, s := range m.stmts {
-			s.fixed = s.effect || !s.flush && (s.kind == "let" || s.kind == "const") && !m.movable(s)
+			s.fixed = s.effect || (s.kind == "let" || s.kind == "const") && !m.movable(s)
 		}
 	}
 	const (
@@ -143,7 +143,7 @@ func (p *program) divide(m *module) {
 		add(m.evaluated).first = true
 	}
 	for _, s := range m.stmts {
-		if s.flush || s.name == "$ir" {
+		if s.name == "$ir" {
 			continue // each part that needs one has its own
 		}
 		s.part = add(s.entries)
@@ -276,18 +276,10 @@ func (p *program) writePart(pt *part, sm *sourcemap.Builder, lines []int) (*lowe
 	var body strings.Builder
 	line := 0
 	out := sourcemap.NewBuilder()
-	defines := false
 	for _, s := range m.stmts {
-		if s.flush && defines {
-			body.WriteString(m.src[s.start:s.end])
-			line += strings.Count(m.src[s.start:s.end], "\n")
-			defines = false
-			used["$rt"] = true
-		}
 		if s.part != pt {
 			continue
 		}
-		defines = defines || s.defines
 		for _, n := range s.uses {
 			switch d := m.names[n]; {
 			case d == nil || n == "$ir":

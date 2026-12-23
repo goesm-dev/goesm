@@ -179,9 +179,7 @@ type stmt struct {
 	name        string
 	init        int // the first token of the initializer, 0 without one
 	effect      bool
-	flush       bool     // $rt.flushTypes(), which sets up the types declared before
-	defines     bool     // declares a type that flushTypes sets up
-	generic     bool     // declares a generic type, whose function sets one up for its arguments
+	defines     bool     // declares a type, whose functions set it up when something looks into it
 	uses        []string // names of the module and imports from elsewhere
 	members     []member // names of other packages
 	assigns     []assignment

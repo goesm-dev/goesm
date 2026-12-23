@@ -9,6 +9,7 @@ Web アプリが普段は人気の JavaScript ライブラリに任せる処理�
 | [luxon](https://moment.github.io/luxon/) 3.7.2 | [`datetime`](datetime/datetime.go)、`time` を使う | オフセット付きの RFC 3339 の日時を解析し、暦日で加算し、2 つの日時の間の日数を数え、表示用に整形し、カレンダー 1 か月分の 42 日を並べる |
 | [neverthrow](https://github.com/supermacro/neverthrow) 8.2.0 | [`result`](result/result.go)、`errors`・`fmt`・`strconv` を使う | 注文 500 行を検証する。各段階は文脈を付けてラップしたエラーを返す。有効な行の合計を出す |
 | [connect-es](https://connectrpc.com/docs/web/) 2.2.0 | [`rpc`](rpc/rpc.go)、connect-go と protobuf-go を使う | Connect サービスの unary 呼び出しを、protobuf のバイナリ形式で `fetch` 経由で 50 回行う |
+| 同上、サーバー側 | [`rpcserver`](rpcserver/rpcserver.go)、connect-go と protobuf-go を使う | Cloudflare Worker と同じように、JSON またはバイナリ形式の `Request` で届く unary 呼び出し 21 件に応答する。うち 1 件はエラーを返す |
 | [React](https://react.dev/) 19.3.0 | [`render`](render/render.go)、`html/template` を使う | 商品 100 件のページを HTML にレンダリングする。React は `renderToString`、Go はテンプレートを使う |
 | [VitePress](https://vitepress.dev/) | [`markdown`](markdown/markdown.go)、[goldmark](https://github.com/yuin/goldmark) を使う | CommonMark の文書を HTML にする。JS 側は VitePress が使う markdown-it 15.0.2 |
 | [Astro](https://astro.build/) | 同じ `markdown` | 同じ文書を、Astro が使う remark と rehype（unified 11）で HTML にする。Astro は Markdown を Node.js 上で処理するため、Node.js 向けにビルドする |
@@ -66,7 +67,7 @@ Web アプリが普段は人気の JavaScript ライブラリに任せる処理�
 | @bufbuild/protobuf (JSON) | 1.6 ms | 2.7 ms | 0.61× | 1.8 ms | 2.3 ms | 0.78× |
 <!-- compare:end -->
 
-サイズは minify した ES モジュールのバンドルを gzip のレベル 9 で圧縮したものである。時間は、ウォームアップ後に処理を 1 回実行した時間の中央値である。connect-es の処理では、エンコード済みの応答を返す `fetch` を同じプロセス内に置く。このため、計測するのはクライアントの処理だけ、すなわちリクエストのエンコード、プロトコルの処理、応答のデコードである。
+サイズは minify した ES モジュールのバンドルを gzip のレベル 9 で圧縮したものである。時間は、ウォームアップ後に処理を 1 回実行した時間の中央値である。connect-es の処理では、エンコード済みの応答を返す `fetch` を同じプロセス内に置く。このため、計測するのはクライアントの処理だけ、すなわちリクエストのエンコード、プロトコルの処理、応答のデコードである。connect-es (server) の処理には、`Request` を作る時間と `Response` を読む時間も両者に同じように含まれる。
 
 ## 実行方法
 
@@ -77,6 +78,7 @@ node build.mjs                      # このチェックアウトの goesm を�
 node run.mjs > ../results/node.jsonl
 bun run.mjs > ../results/bun.jsonl
 node report.mjs ../results/node.jsonl ../results/bun.jsonl   # 上の表を更新する
+node start.mjs rpcserver            # 新しいプロセスが最初の結果を出すまでの時間
 ```
 
 `GOESM=/path/to/goesm node build.mjs` とすると別の goesm のバイナリを使う。`node build.mjs luxon` や `node run.mjs -quick luxon` のように指定すると、一部の比較だけを実行する。計測は、マシンでほかに重い処理が動いていないときに行う。Bun のガベージコレクションの動作が変わるため、`BUN_OPTIONS=--smol` は指定しない。バンドルは esbuild で minify し、ブラウザ向けの ES モジュールとして作る。Go 側にあるわずかな `node:` の import は外部参照のまま残す。

@@ -5,7 +5,7 @@
 
 import { readFileSync } from "node:fs";
 import { create, fromBinary, toBinary, toJsonString } from "@bufbuild/protobuf";
-import { ListTasksResponseSchema, TaskSchema } from "./gen/task/v1/task_pb.js";
+import { ListTasksRequestSchema, ListTasksResponseSchema, TaskSchema } from "./gen/task/v1/task_pb.js";
 
 // fold mixes a value into a checksum, the same way for both sides.
 function fold(acc, v) {
@@ -101,6 +101,27 @@ function installFetch() {
 async function rpc(m) {
   const out = [];
   for (let i = 0; i < 50; i++) out.push(await m.List("https://api.example.com", owners[i % owners.length], 10 + (i % 3) * 10));
+  return out;
+}
+
+// The server is called as a Worker is, with a Request for each call: half of
+// them in JSON, half in the binary encoding, and one for an error.
+const taskRequests = Array.from({ length: 21 }, (_, i) => create(ListTasksRequestSchema, { owner: i === 20 ? "" : owners[i], limit: 10 + (i % 3) * 10 })).map((req, i) =>
+  i % 2 === 0
+    ? { type: "application/json", body: toJsonString(ListTasksRequestSchema, req) }
+    : { type: "application/proto", body: toBinary(ListTasksRequestSchema, req) });
+const handlers = new WeakMap();
+async function call(m, { type, body }) {
+  let handler = handlers.get(m);
+  if (!handler) handlers.set(m, (handler = m.Handler()));
+  const res = await handler(new Request("https://api.example.com/task.v1.TaskService/ListTasks", { method: "POST", headers: { "content-type": type, "connect-protocol-version": "1" }, body }));
+  // Whitespace and escapes differ in JSON.
+  const out = type === "application/proto" && res.ok ? latin1(new Uint8Array(await res.arrayBuffer())) : JSON.stringify(await res.json());
+  return `${res.status} ${res.headers.get("content-type")} ${out}`;
+}
+async function rpcserver(m) {
+  const out = [];
+  for (const r of taskRequests) out.push(await call(m, r));
   return out;
 }
 
@@ -209,6 +230,7 @@ export const LIBS = [
   { name: "neverthrow (light)", pkg: "light/result", impl: "result", lib: "neverthrow 8.2.0", run: (m) => [m.Check(orderLines)] },
   { name: "connect-es", pkg: "rpc", lib: "@connectrpc/connect(-web) 2.2.0, @bufbuild/protobuf 2.16.0", run: rpc, setup: installFetch },
   { name: "connect-es (light)", pkg: "light/rpc", impl: "rpc", lib: "@connectrpc/connect(-web) 2.2.0, @bufbuild/protobuf 2.16.0", run: rpc, setup: installFetch },
+  { name: "connect-es (server)", pkg: "rpcserver", lib: "@connectrpc/connect 2.2.0, @bufbuild/protobuf 2.16.0", run: rpcserver, first: (m) => call(m, taskRequests[0]) },
   { name: "react", pkg: "render", lib: "react, react-dom 19.3.0", run: (m) => [m.Render("Shop <All> & more", products)] },
   { name: "react (light)", pkg: "light/render", impl: "render", lib: "react, react-dom 19.3.0", run: (m) => [m.Render("Shop <All> & more", products)] },
   { name: "vitepress", pkg: "markdown", impl: "markdown-it", lib: "markdown-it 15.0.2", run: (m) => [m.Render(doc)], norm: normHTML },
