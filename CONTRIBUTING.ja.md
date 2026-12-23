@@ -33,6 +33,7 @@ go test ./...
 | --- | --- |
 | `TestGolden` | `testdata/semantics/{basics,generics,goroutines,panics,stdlibuse}` の引数なし exported 関数すべてが、native Go と goesm が build した ESM で同じ値を返す |
 | `TestJS` | build した bundle に対する `test/js/*.test.mjs` (node:test) |
+| `TestRandomInt64` | `int64` と `uint64` を計算するランダムなプログラムの出力が、goesm が選んだ値だけを 2 分割で計算する場合も、すべてを 2 分割で計算する場合も、native と一致する (`GOESM_INT64=n` で新しい seed のプログラムを `n` 個実行する) |
 | `TestKnownGaps` | 文書化した native Go との差分がまだ存在する (`testdata/semantics/gaps`) |
 | `TestExamples` | `examples/*` が Node.js (インストールされていれば Bun でも) で動き、`output.txt` どおりに出力する |
 | `TestTSC` | 出力した TypeScript が、`@ts-nocheck` の行を除くと strict な `tsc` の型検査を通る。その行がある状態でも、TypeScript の呼び出し側には Go の型が見える |

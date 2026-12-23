@@ -45,11 +45,11 @@ import {
   tBool, tFloat64, tInt64, tString, tUnsafePointer,
 } from "./index.ts";
 
-function jsValueKind(t: Type): number {
-  if (t.pkgPath !== "syscall/js") return 0;
-  if (t.name === "Value") return 1;
-  if (t.name === "Func") return 2;
-  return 0;
+// crossesAs is how the struct type t crosses: field by field (""), or as what
+// one of these types stands for.
+function crossesAs(t: Type): "" | "Value" | "Func" | "Time" {
+  if (t.pkgPath === "syscall/js" && (t.name === "Value" || t.name === "Func")) return t.name;
+  return isTime(t) ? "Time" : "";
 }
 
 // jsString converts a JS value Go declared a string to a Go string.
@@ -86,9 +86,9 @@ export function goToJS(t: Type, v: any, ex = false): any {
         for (let i = 0; i < n; i++) b[i] = a[o + i];
         return b;
       }
-      const out = new Array(n);
-      if (plain(t.elem!)) for (let i = 0; i < n; i++) out[i] = a[o + i];
-      else for (let i = 0; i < n; i++) out[i] = goToJS(t.elem!, a[o + i], ex);
+      const e = t.elem!, out = new Array(n);
+      if (plain(e)) for (let i = 0; i < n; i++) out[i] = a[o + i];
+      else for (let i = 0; i < n; i++) out[i] = goToJS(e, a[o + i], ex);
       return out;
     }
     case Kind.Array:
@@ -105,17 +105,18 @@ export function goToJS(t: Type, v: any, ex = false): any {
       return o;
     }
     case Kind.Struct: {
-      switch (jsValueKind(t)) {
-        case 1: return fromRef(v.ref);
-        case 2: return fromRef(v.Value.ref);
-      }
-      if (isTime(t)) return timeToJS(t, v);
-      const o: Record<string, any> = {};
       const fs = jsFields(t);
-      for (const f of fs) {
-        if (!f.flatten) setProp(o, f.name, goToJS(f.type, v[f.prop], ex));
+      switch (fs.as) {
+        case "Value": return fromRef(v.ref);
+        case "Func": return fromRef(v.Value.ref);
+        case "Time": return timeToJS(t, v);
+      }
+      const o: Record<string, any> = {};
+      for (let i = 0; i < fs.length; i++) {
+        const f = fs[i], x = v[f.prop];
+        if (!f.flatten) setProp(o, f.name, f.simple ? x : goToJS(f.type, x, ex));
         else {
-          const p = goToJS(f.type, v[f.prop], ex && f.type.kind !== Kind.Pointer); // null for a nil *T: no fields, as encoding/json
+          const p = goToJS(f.type, x, ex && f.type.kind !== Kind.Pointer); // null for a nil *T: no fields, as encoding/json
           // As in encoding/json, a field of the outer struct hides one of
           // the same name further down.
           if (p !== null) for (const k of Object.keys(p)) if (!fs.direct.has(k) && !Object.hasOwn(o, k)) setProp(o, k, p[k]);
@@ -301,6 +302,7 @@ interface JSField {
   prop: string; // the Go value's property
   name: string; // the JS object's
   type: Type;
+  simple: boolean; // its values are the same in Go and JavaScript (plain)
   flatten: boolean; // an embedded struct or *struct without a json name: its fields are the object's
 }
 
@@ -309,14 +311,14 @@ interface JSField {
 // (a json tag name, or the Go name), without those tagged "-". An embedded struct or
 // pointer to struct, exported or not, promotes its fields; an embedded
 // time.Time or *time.Time, which is a Date, is a field named Time.
-type JSFields = JSField[] & { direct: Set<string> }; // direct: the names of the fields not flattened
+type JSFields = JSField[] & { direct: Set<string>; as: ReturnType<typeof crossesAs> }; // direct: the names of the fields not flattened; as: how the struct crosses (crossesAs)
 
 const fieldCache = /* @__PURE__ */ new WeakMap<Type, JSFields>();
 
 function jsFields(t: Type): JSFields {
   let fs = fieldCache.get(t);
   if (fs) return fs;
-  fs = Object.assign([] as JSField[], { direct: new Set<string>() });
+  fs = Object.assign([] as JSField[], { direct: new Set<string>(), as: crossesAs(t) });
   for (const f of t.fields) {
     const e = f.type.kind === Kind.Pointer ? f.type.elem! : f.type;
     const promotes = f.embedded && e.kind === Kind.Struct && !isTime(e);
@@ -324,22 +326,18 @@ function jsFields(t: Type): JSFields {
     const m = /(?:^|\s)js:"([^"]*)"/.exec(f.tag) ?? /(?:^|\s)json:"([^"]*)"/.exec(f.tag);
     const tagName = m ? m[1].split(",")[0] : "";
     if (tagName === "-") continue;
-    fs.push({ prop: f.prop, name: tagName || f.name, type: f.type, flatten: promotes && !tagName });
-    if (!promotes || tagName) fs.direct.add(tagName || f.name);
+    const name = tagName || f.name;
+    fs.push({ prop: f.prop, name, type: f.type, simple: plain(f.type), flatten: promotes && !tagName });
+    if (!promotes || tagName) fs.direct.add(name);
   }
   fieldCache.set(t, fs);
   return fs;
 }
 
-// plain reports whether values of t are the same in Go and JavaScript.
+// plain reports whether values of t are the same in Go and JavaScript: bools
+// and numbers. Uint8 is not, as a []byte is a Uint8Array.
 function plain(t: Type): boolean {
-  switch (t.kind) {
-    case Kind.Bool: case Kind.Int: case Kind.Int8: case Kind.Int16: case Kind.Int32: case Kind.Int64:
-    case Kind.Uint: case Kind.Uint16: case Kind.Uint32: case Kind.Uint64: case Kind.Uintptr:
-    case Kind.Float32: case Kind.Float64:
-      return true;
-  }
-  return false;
+  return t.kind <= Kind.Float64 && t.kind !== Kind.Uint8;
 }
 
 // goArgsToJS converts the variadic arguments s of element type elem to the
@@ -375,12 +373,14 @@ const goFunc = /* @__PURE__ */ Symbol();
 // noRecv is callGo's recv for a function that is not a method.
 const noRecv = /* @__PURE__ */ Symbol();
 
+type Convert = (t: Type, v: any, i?: number) => any;
+
 // callGo calls the Go function f of type t, or the method f with the receiver
 // recv, with the arguments args of a JavaScript caller, and returns its result
-// converted for the caller; see goFuncToJS for ex.
-function callGo(t: Type, f: (...a: any[]) => any, recv: any, args: any[], ex: boolean): any {
+// converted for the caller by convert, or else goToJS; see goFuncToJS for ex.
+function callGo(t: Type, f: (...a: any[]) => any, recv: any, args: any[], ex: boolean, convert?: Convert): any {
   const ps = t.params, n = ps.length;
-  if (n < 2 && !t.variadic) return callGo1(t, f, recv, args[0], ex);
+  if (n < 2 && !t.variadic) return callGo1(t, f, recv, args[0], ex, convert);
   const a: any[] = recv === noRecv ? [] : [recv];
   for (let i = 0; i < n; i++) {
     if (t.variadic && i === n - 1) {
@@ -395,12 +395,12 @@ function callGo(t: Type, f: (...a: any[]) => any, recv: any, args: any[], ex: bo
   } catch (e) {
     throw goThrown(e);
   }
-  return goReturned(t, r, ex);
+  return goReturned(t, r, ex, convert);
 }
 
 // callGo1 is callGo for a function without parameters, or with one, whose
 // argument is x.
-function callGo1(t: Type, f: (...a: any[]) => any, recv: any, x: any, ex: boolean): any {
+function callGo1(t: Type, f: (...a: any[]) => any, recv: any, x: any, ex: boolean, convert?: Convert): any {
   const one = t.params.length === 1;
   if (one) x = jsToGo(t.params[0], x, ex);
   let r;
@@ -409,20 +409,20 @@ function callGo1(t: Type, f: (...a: any[]) => any, recv: any, x: any, ex: boolea
   } catch (e) {
     throw goThrown(e);
   }
-  return goReturned(t, r, ex);
+  return goReturned(t, r, ex, convert);
 }
 
 // goReturned converts what a call of a Go function of type t returned. One
 // that blocks was lowered to an async function, which returns all results in
 // an array.
-function goReturned(t: Type, r: any, ex: boolean): any {
-  if (r instanceof Promise) return r.then((r) => goResult(t, r, ex), (e) => { throw goThrown(e); });
-  return goResult(t, t.results.length > 1 ? tuple(r, t.results.length) : r, ex);
+function goReturned(t: Type, r: any, ex: boolean, convert?: Convert): any {
+  if (r instanceof Promise) return r.then((r) => goResult(t, r, ex, convert), (e) => { throw goThrown(e); });
+  return goResult(t, t.results.length > 1 ? tuple(r, t.results.length) : r, ex, convert);
 }
 
 // goResult converts the result r of a Go function of type t, an array of its
 // results when it has several.
-function goResult(t: Type, r: any, ex: boolean): any {
+function goResult(t: Type, r: any, ex: boolean, convert?: Convert): any {
   const rs = t.results;
   let n = rs.length;
   if (ex && n > 0 && rs[n - 1] === errorType) {
@@ -430,11 +430,128 @@ function goResult(t: Type, r: any, ex: boolean): any {
     if (err !== null) throw goError(err);
   }
   if (n === 0) return undefined;
-  if (rs.length === 1) return goToJS(rs[0], r, ex);
-  if (n === 1) return goToJS(rs[0], r[0], ex);
+  if (rs.length === 1) return convert ? convert(rs[0], r) : goToJS(rs[0], r, ex);
+  if (n === 1) return convert ? convert(rs[0], r[0]) : goToJS(rs[0], r[0], ex);
   const out = new Array(n);
-  for (let i = 0; i < n; i++) out[i] = goToJS(rs[i], r[i], ex);
+  for (let i = 0; i < n; i++) out[i] = convert ? convert(rs[i], r[i], i) : goToJS(rs[i], r[i], ex);
   return out;
+}
+
+// copies reports whether a value of type t crosses to JavaScript for
+// goToJSAgain to take what was made of the value before: as copies only,
+// without handles, functions and js.Values. The dynamic type of an interface
+// value in it is not known, and it does not compare embedded structs, fields
+// that share a name and the keys of a Map.
+export function copies(t: Type): boolean {
+  let r = copyTypes.get(t);
+  if (r === undefined) copyTypes.set(t, r = copiesIn(t, new Set()));
+  return r;
+}
+const copyTypes = /* @__PURE__ */ new WeakMap<Type, boolean>();
+function copiesIn(t: Type, seen: Set<Type>): boolean {
+  if (seen.has(t)) return true;
+  seen.add(t);
+  switch (t.kind) {
+    case Kind.Slice: case Kind.Array:
+      return copiesIn(t.elem!, seen);
+    case Kind.Map:
+      return t.key!.kind === Kind.String && copiesIn(t.elem!, seen);
+    case Kind.Struct: {
+      const fs = jsFields(t);
+      return fs.as === "Time" || fs.as === "" && fs.direct.size === fs.length && fs.every((f) => f.name !== "__proto__" && copiesIn(f.type, seen));
+    }
+    case Kind.Pointer:
+      return !isHandle(t) && copiesIn(t.elem!, seen);
+    case Kind.Interface: case Kind.Func: case Kind.Chan: case Kind.UnsafePointer: case Kind.Complex64: case Kind.Complex128:
+      return false;
+  }
+  return true;
+}
+
+// goToJSAgain is goToJS for a value of a type t that copies(t) holds for, where
+// before was made of one of the same type: before itself when that is what
+// goToJS would make, and otherwise a new value that holds the parts of before
+// that are. So a template bridge such as gosfc's that converts the state of a
+// component again makes no objects for what did not change, and the parts of a
+// page that show it see the same object. The elements of an array that moved
+// are found by their first field, such as an ID, if it is a string or a number.
+export function goToJSAgain(t: Type, v: any, before: any): any {
+  if (before === null || typeof before !== "object") return goToJS(t, v, true);
+  switch (t.kind) {
+    case Kind.Slice:
+      if (v === null) return before.length === 0 ? before : goToJS(t, v, true);
+      if (t.elem!.kind === Kind.Uint8) {
+        const b = goToJS(t, v, true) as Uint8Array;
+        return b.length === before.length && b.every((x, i) => x === before[i]) ? before : b;
+      }
+      return arrayAgain(t.elem!, v.$array, v.$offset, v.$length, before);
+    case Kind.Array:
+      return arrayAgain(t.elem!, v, 0, t.len, before);
+    case Kind.Map: {
+      let n = 0, same = true;
+      const o: Record<string, any> = {};
+      if (v !== null) for (const [k, x] of mapRange(v as GoMap<any, any>)) {
+        const name = toJSString(k), b = Object.hasOwn(before, name) ? before[name] : undefined, y = goToJSAgain(t.elem!, x, b);
+        setProp(o, name, y);
+        same &&= Object.is(y, b);
+        n++;
+      }
+      return same && Object.keys(before).length === n ? before : o;
+    }
+    case Kind.Struct: {
+      const fs = jsFields(t);
+      if (fs.as === "Time") {
+        const d = timeToJS(t, v);
+        return Object.is(d.getTime(), before.getTime()) ? before : d;
+      }
+      let o: Record<string, any> | null = null;
+      for (let i = 0; i < fs.length; i++) {
+        const f = fs[i], x = v[f.prop], b = before[f.name];
+        const y = f.simple ? x : goToJSAgain(f.type, x, b);
+        if (o !== null) o[f.name] = y;
+        else if (!Object.is(y, b)) {
+          o = {};
+          for (let j = 0; j < i; j++) o[fs[j].name] = before[fs[j].name];
+          o[f.name] = y;
+        }
+      }
+      return o ?? before;
+    }
+    case Kind.Pointer:
+      if (v === null) return null;
+      return goToJSAgain(t.elem!, t.elem!.kind === Kind.Struct || t.elem!.kind === Kind.Array ? v : v.v, before);
+  }
+  return goToJS(t, v, true);
+}
+
+function arrayAgain(t: Type, a: any[], o: number, n: number, before: any[]): any[] {
+  let out: any[] | null = null;
+  let moved: Map<any, any> | null = null;
+  const s = t.kind === Kind.Pointer ? t.elem! : t;
+  const id = s.kind === Kind.Struct ? jsFields(s)[0] : undefined;
+  const keyed = id !== undefined && (id.simple ? id.type.kind !== Kind.Bool : id.type.kind === Kind.String);
+  for (let i = 0; i < n; i++) {
+    const x = a[o + i];
+    let b = before[i];
+    if (keyed && x !== null) {
+      const k = id.type.kind === Kind.String ? toJSString(x[id.prop]) : x[id.prop];
+      if (b === null || b === undefined || b[id.name] !== k) {
+        if (moved === null) {
+          moved = new Map();
+          for (const y of before) if (y !== null && typeof y === "object" && !moved.has(y[id.name])) moved.set(y[id.name], y);
+        }
+        b = moved.get(k);
+      }
+    }
+    const y = t.kind === Kind.String ? toJSString(x) : goToJSAgain(t, x, b);
+    if (out !== null) out[i] = y;
+    else if (i >= before.length || !Object.is(y, before[i])) {
+      out = new Array(n);
+      for (let j = 0; j < i; j++) out[j] = before[j];
+      out[i] = y;
+    }
+  }
+  return out ?? (n === before.length ? before : before.slice(0, n));
 }
 
 // goFuncOf is the Go function the JavaScript function f calls when goFuncToJS
@@ -448,9 +565,17 @@ export function goFuncOf(f: any): ((...a: any[]) => any) | undefined {
 
 // callGoFunc calls the Go function v holds with args, converting these and
 // the results as the wrapper goFuncToJS makes of a function an exported
-// function returns does.
-export function callGoFunc(v: Iface, args: any[]): any {
-  return callGo(v.t, v.v, noRecv, args, true);
+// function returns does. convert, if given, takes the place of goToJS for the
+// results, with their index if there are several.
+export function callGoFunc(v: Iface, args: any[], convert?: Convert): any {
+  return callGo(v.t, v.v, noRecv, args, true, convert);
+}
+
+// callGoMethod calls the exported method called name of the Go value v holds,
+// as callGoFunc calls a function.
+export function callGoMethod(v: Iface, name: string, args: any[], convert?: Convert): any {
+  const m = v.t.methods.get(name)!;
+  return callGo(methodType(m), m.fn, v.v, args, true, convert);
 }
 
 // jsFuncToGo wraps the JavaScript function f for Go to call as a function of
@@ -549,15 +674,15 @@ export function jsToGo(t: Type, x: any, ex = false, embedding: Type[] | null = n
       return m;
     }
     case Kind.Struct: {
-      const v = t.zero();
-      switch (jsValueKind(t)) {
-        case 1: v.ref = toRef(x); return v;
-        case 2: v.Value.ref = toRef(x); return v;
+      const v = t.zero(), fs = jsFields(t);
+      switch (fs.as) {
+        case "Value": v.ref = toRef(x); return v;
+        case "Func": v.Value.ref = toRef(x); return v;
       }
       if (x === null || x === undefined) return v;
       if (t.ctor !== null && x instanceof t.ctor) return x.$clone(t);
-      if (isTime(t)) return timeFromJS(t, v, x);
-      for (const f of jsFields(t)) {
+      if (fs.as === "Time") return timeFromJS(t, v, x);
+      for (const f of fs) {
         if (f.flatten) {
           const e = f.type.kind === Kind.Pointer ? f.type.elem! : f.type;
           if (e === t || embedding?.includes(e)) continue;

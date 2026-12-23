@@ -13,6 +13,7 @@ export * from "./map.ts";
 export * from "./ptr.ts";
 export * from "./string.ts";
 export * from "./int.ts";
+export * from "./pair.ts";
 export * from "./chan.ts";
 export * from "./interop.ts";
 export * from "./complex.ts";
