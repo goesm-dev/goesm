@@ -127,6 +127,7 @@ type pkgEmitter struct {
 	importOrder []*types.Package
 
 	typeConsts  typeutil.Map      // types.Type -> hoisted descriptor const name
+	eagerTypes  map[string]bool   // those that hold the descriptor (see lazyTypes)
 	zeroConsts  map[string]string // zero value expression -> hoisted zero function
 	strConsts   map[string]string // string constant -> hoisted const (strLit)
 	anonStructs typeutil.Map      // *types.Struct -> class name
@@ -135,7 +136,6 @@ type pkgEmitter struct {
 	counter     int
 
 	classes, phase1, consts, phase2, funcs, vars *writer
-	definesTypes                                 bool        // phase1 has $rt.defined types
 	exports                                      [][2]string // local, exported
 	exportSet                                    map[string]bool
 	wrappers                                     map[string]string        // function -> its exportWrapper
@@ -229,6 +229,7 @@ func newPkgEmitter(p *Program, pkg *packages.Package, entry bool) *pkgEmitter {
 		imports:    map[*types.Package]string{},
 		localTypes: map[*types.TypeName]string{},
 		zeroConsts: map[string]string{},
+		eagerTypes: map[string]bool{},
 		strConsts:  map[string]string{},
 		localGen:   map[*types.TypeName]int{},
 		classes:    newWriter(tab),
@@ -666,10 +667,9 @@ func (pe *pkgEmitter) emit() *Module {
 	if pe.usesIR {
 		out.ln("let $ir: any;")
 	}
+	pe.lazyTypes(pe.phase1)
+	pe.lazyTypes(pe.consts)
 	for _, sec := range []*writer{pe.classes, pe.phase1, pe.consts, pe.phase2, pe.funcs, pe.jsonFuncs, pe.vars} {
-		if sec == pe.phase2 && pe.definesTypes {
-			out.ln("$rt.flushTypes(); // the defined types' underlying types and methods")
-		}
 		out.append(sec)
 	}
 	if len(pe.exports) > 0 {

@@ -40,7 +40,7 @@
 // through its public module, so split builds share one runtime.
 import {
   GoMap, GoPanic, Goexit, Iface, Kind, ProgramExit, Slice, Type, addMethods, box, isIfaceValue, cell, classTypes, errorType, fromJSString, hasMethods,
-  fromRef, funcOf, goThrown, implementsIface, interfaceOf, makeMap, mapOf, mapRange, mapSet, named, newBytes, plainPanic,
+  fromRef, funcOf, goThrown, implementsIface, interfaceOf, makeMap, mapOf, mapRange, mapSet, methodType, named, newBytes, plainPanic,
   ptrTo, setUnderlying, sliceOf, toJSString, toRef, tuple, untuple,
   tBool, tFloat64, tInt64, tString, tUnsafePointer,
 } from "./index.ts";
@@ -171,7 +171,7 @@ function withJSMethods(t: Type, v: any): any {
       if (key.includes(".") || key in base || isFieldName(t.elem!, key)) continue;
       Object.defineProperty(proto, key, {
         value(this: any, ...args: any[]): any {
-          return callGo(m.type, m.fn, this, args, true);
+          return callGo(methodType(m), m.fn, this, args, true);
         },
         configurable: true,
         writable: true,
