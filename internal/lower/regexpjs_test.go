@@ -42,6 +42,11 @@ func TestTranslateRegexp(t *testing.T) {
 		{`"(?:[a-z]+|\\.)*"`, `"(?:[a-z]|\x5c(?:[\x00-\x09\x0b-\ud7ff\ue000-\uffff]|[\ud800-\udbff][\udc00-\udfff]))*"`},
 		{`(?:a+|b*)*c`, `(?:a|b)*c`},
 		{`(?:a+?|b)+c`, ""},
+		{`(?:a|[b-d]+)+`, `(?:a|[b-d])+`},
+		// It is needed when an alternative before it can match in the
+		// place of its next iteration.
+		{`(?:ab?|[ac]+)+`, ""},
+		{`(?:c|ab?|[ac]+)*d`, ""},
 		// Quadratic: each split of a run of spaces, each start in a run.
 		{`^(\S+)\s+(.*)$`, `^((?:[\x00-\x08\x0b\x0e-\x1f!-\ud7ff\ue000-\uffff]|[\ud800-\udbff][\udc00-\udfff])+)[\x09-\x0a\x0c-\x0d ]+((?:[\x00-\x09\x0b-\ud7ff\ue000-\uffff]|[\ud800-\udbff][\udc00-\udfff])*)$`},
 		{`\d+x`, `[0-9]+x`},

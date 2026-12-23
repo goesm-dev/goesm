@@ -59,10 +59,35 @@ func text(n int) string {
 	return b.String()
 }
 
+// nested returns a repetition of alternatives that can start alike, some of
+// them repetitions too.
+func nested(depth int) string {
+	one := []string{"a", "b", "c", "[ab]", "[ac]", "[bc]", "[^a]", ".", `\b[ab]`, "(?:ab)", "(?:ca?)", "(?:a|b+)"}
+	var alts []string
+	for range 1 + rnd(4) {
+		switch rnd(6) {
+		case 0, 1, 2:
+			alts = append(alts, pick(one)+"+")
+		case 3, 4:
+			alts = append(alts, pick(one)+pick(one)+pick([]string{"?", "*", "??"}))
+		case 5:
+			if depth > 0 {
+				alts = append(alts, nested(depth-1))
+			} else {
+				alts = append(alts, "("+pick(one)+")")
+			}
+		}
+	}
+	return pick([]string{"(?:", "("}) + strings.Join(alts, "|") + ")" + pick([]string{"+", "*", "+", "*", "+?", "{2,}"})
+}
+
 func random() {
 	h := fnv.New32a()
-	for i := range 3000 {
+	for i := range 6000 {
 		p := pattern(1 + i%5)
+		if i >= 3000 {
+			p = nested(i % 2)
+		}
 		re, err := regexp.Compile(p)
 		if err != nil {
 			fmt.Printf("%q %v\n", p, err)
@@ -114,6 +139,11 @@ func main() {
 	show(`(?:(?:(a)b)+c)+`, "ababcabc", "abcc")
 	show(`(?:(a)|(b))+`, "abab", "ba", "c") // Go's engine
 	show(`(?:(a)?b)+`, "abb", "bab")        // likewise
+
+	// A repetition in a repetition that decides which alternative matches.
+	show(`(?:ab?|[ac]+)+`, "caab", "aacab")   // Go's engine
+	show(`(?:c|ab?|[ac]+)*`, "caab", "aacab") // likewise
+	show(`(?:ab?|[c-e]+)+`, "cdaab", "abdc")
 
 	// Time linear or quadratic in the text's length.
 	long := strings.Repeat("a", 5000)

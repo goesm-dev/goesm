@@ -84,11 +84,11 @@ const rxMaxGroups = 99
 // the pattern, its counted repetitions expanded, and steps the time that
 // finding out whether it is safe takes.
 func rxTranslate(re *syntax.Regexp, maxPositions, steps int) (src string, kind int, linear, ok bool) {
-	re = rxDenest(rxDenull(re))
+	a := rxAnalysis{max: maxPositions, steps: steps}
+	re = a.denest(rxDenull(re))
 	if re.MaxCap() > rxMaxGroups || !rxCheck(re, rxOnce) {
 		return "", 0, false, false
 	}
-	a := rxAnalysis{max: maxPositions, steps: steps}
 	degree := a.degree(re)
 	if degree > 2 {
 		return "", 0, false, false
@@ -200,30 +200,46 @@ func rxNonEmpty(x *syntax.Regexp) (y *syntax.Regexp, ok bool) {
 	return nil, false
 }
 
-// rxDenest rewrites each greedy x* and x+ whose x is an alternation with a
-// greedy y+, y having no capture group, to one with y in its place: after a
-// y, both match another y, then the other alternatives, then what follows
-// the repetition, but y+ in the repetition has two ways to match another y,
+// denest rewrites each greedy x* and x+ whose x is an alternation with a
+// greedy y+, y having no capture group, to one with y in its place, if no
+// alternative before y+ can start with a character that y can: after a y,
+// both match another y, then the other alternatives, then what follows the
+// repetition, but y+ in the repetition has two ways to match another y,
 // which take a backtracking matcher exponential time. "(?:[^"\\]+|\\.)*" is
-// "(?:[^"\\]|\\.)*".
-func rxDenest(re *syntax.Regexp) *syntax.Regexp {
+// "(?:[^"\\]|\\.)*". An alternative that comes first and can start as y does
+// would match in the place of another y: (?:ab?|[ac]+)+ matches the caa of
+// caab, but (?:ab?|[ac])+ all of it. It takes its time from a.steps.
+func (a *rxAnalysis) denest(re *syntax.Regexp) *syntax.Regexp {
 	if len(re.Sub) == 0 {
 		return re
 	}
 	c := *re
 	c.Sub = make([]*syntax.Regexp, len(re.Sub))
 	for i, sub := range re.Sub {
-		c.Sub[i] = rxDenest(sub)
+		c.Sub[i] = a.denest(sub)
 	}
 	greedy := func(re *syntax.Regexp, op syntax.Op) bool {
 		return re.Op == op && re.Flags&syntax.NonGreedy == 0
 	}
 	if x := c.Sub[0]; (greedy(re, syntax.OpStar) || greedy(re, syntax.OpPlus)) && x.Op == syntax.OpAlternate {
+		nested := func(alt *syntax.Regexp) bool {
+			return greedy(alt, syntax.OpPlus) && !rxNullable(alt.Sub[0], true) && !rxHasCapture(alt.Sub[0])
+		}
+		if !slices.ContainsFunc(x.Sub, nested) {
+			return &c
+		}
+		b := rxAnalysis{max: a.max, steps: a.steps}
+		var before []int // the first positions of the alternatives before alt
 		for i, alt := range x.Sub {
-			if greedy(alt, syntax.OpPlus) && !rxNullable(alt.Sub[0], true) && !rxHasCapture(alt.Sub[0]) {
+			first := b.build(alt).first
+			if nested(alt) && !slices.ContainsFunc(first, func(p int) bool {
+				return slices.ContainsFunc(before, func(q int) bool { return b.steps < 0 || b.overlap(p, q) })
+			}) {
 				x.Sub[i] = alt.Sub[0]
 			}
+			before = append(before, first...)
 		}
+		a.steps = b.steps - len(b.sets)
 	}
 	return &c
 }
