@@ -9,7 +9,7 @@
 import { Complex, complexZero } from "./complex.ts";
 import { copy } from "./iface.ts";
 import { indexError, runtimePanic, sliceError } from "./panic.ts";
-import { arrayElemPtr, arrayViews as views, assign } from "./ptr.ts";
+import { arrayElemPtr, arrayViews as views, assign, noElemPtr } from "./ptr.ts";
 import { $R } from "./results.ts";
 import { isAggregate, Type, zeroByte, tUint8 } from "./types.ts";
 
@@ -662,7 +662,8 @@ export function unsafeSlice<T = any>(x: S<T> | T[] | null, i: number, n: number,
 // sliceData implements unsafe.SliceData: a pointer to the first element of
 // the backing array (the element object itself for aggregates).
 export function sliceData<T = any>(s: S<T>, aggregate: boolean): any {
-  if (s === null || s.$capacity === 0) return null;
+  if (s === null) return null;
+  if (s.$capacity === 0) return aggregate ? null : noElemPtr();
   if (aggregate) {
     reach(s.$array, s.$offset, s.$offset + 1);
     const e: any = s.$array[s.$offset];

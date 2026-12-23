@@ -3,13 +3,11 @@
 package protojson
 
 import (
-	"google.golang.org/protobuf/internal/encoding/messageset"
-	"google.golang.org/protobuf/internal/genid"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protoreflect"
 )
 
-//goesm:requires EmitUnpopulated EmitDefaultValues skipNull UseProtoNames UseEnumNumbers TextName JSONName
+//goesm:requires EmitUnpopulated EmitDefaultValues skipNull UseProtoNames UseEnumNumbers
 
 // marshal marshals generated messages with the runtime's encoder
 // (protoMarshal in runtime/src/protojson.ts), and everything else, errors
@@ -50,12 +48,7 @@ func (o MarshalOptions) marshal(b []byte, m proto.Message) ([]byte, error) {
 // the original has to do it.
 func goesmMarshal(b []byte, m proto.Message, opts int) ([]byte, proto.Message, protoreflect.EnumDescriptor)
 
-// goesmPlan is what the runtime keeps of a message type.
-type goesmPlan struct{ _ int }
-
-func goesmNewPlan(x proto.Message, name string, oneofs []interface{}, ok bool) *goesmPlan
-func goesmAddField(p *goesmPlan, num int, jsonName, textName, oneof string, kind, keyKind, flags int, enum protoreflect.EnumDescriptor, isNull bool)
-func goesmEndPlan(p *goesmPlan)
+func goesmNoPlan(m proto.Message)
 func goesmNewEnum(enum protoreflect.EnumDescriptor)
 func goesmAddEnumValue(enum protoreflect.EnumDescriptor, name string, num int)
 
@@ -74,50 +67,11 @@ func goesmDescribe(m proto.Message, enum protoreflect.EnumDescriptor) bool {
 	if m == nil {
 		return false
 	}
-	r := m.ProtoReflect()
-	md := r.Descriptor()
 	// Only the messages of package impl's MessageInfo have this method.
-	g, ok := r.(interface{ GoesmOneofWrappers() []interface{} })
-	var oneofs []interface{}
-	if ok {
-		oneofs = g.GoesmOneofWrappers()
-		ok = !messageset.IsMessageSet(md)
+	if g, ok := m.ProtoReflect().(interface{ GoesmDescribe(proto.Message) }); ok {
+		g.GoesmDescribe(m)
+	} else {
+		goesmNoPlan(m)
 	}
-	p := goesmNewPlan(m, string(md.FullName()), oneofs, ok)
-	if p == nil {
-		return true
-	}
-	fds := md.Fields()
-	for i := 0; i < fds.Len(); i++ {
-		fd := fds.Get(i)
-		flags := 0
-		if fd.HasPresence() {
-			flags |= 1
-		}
-		vd := fd
-		keyKind := protoreflect.Kind(0)
-		if fd.IsMap() {
-			flags |= 4
-			keyKind = fd.MapKey().Kind()
-			vd = fd.MapValue()
-		} else if fd.IsList() {
-			flags |= 2
-		}
-		oneof := ""
-		if od := fd.ContainingOneof(); od != nil {
-			flags |= 8
-			if !od.IsSynthetic() {
-				oneof = string(od.Name())
-			}
-		}
-		kind := vd.Kind()
-		if fd.Cardinality() == protoreflect.Required {
-			kind = 0 // the runtime does not check required fields
-		}
-		enum := vd.Enum()
-		goesmAddField(p, int(fd.Number()), fd.JSONName(), fd.TextName(), oneof, int(kind), int(keyKind), flags, enum,
-			enum != nil && enum.FullName() == genid.NullValue_enum_fullname)
-	}
-	goesmEndPlan(p)
 	return true
 }

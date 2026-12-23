@@ -34,7 +34,9 @@ import { AESKey, aesDecrypt, aesEncrypt, cbcDecrypt, cbcEncrypt, ctrXOR, gcmOpen
 import { adler32, crc32Castagnoli, crc32IEEE, huffmanInit, inflate, inflateBufio, inflateRest, inflateRestString } from "./flate.ts";
 import { type HashState, hashConstantTimeSum, hashLoad, hashOnce, hashSave, hmacSum, md5, newHash, pbkdf2, sha1, sha224, sha256, sha384, sha512, sha512_224, sha512_256 } from "./hash.ts";
 import { jsonMarshal, jsonSyntax, jsonUnmarshal, registerJSONErrors, registerTypeOf } from "./json.ts";
-import { addEnumValue, addField, endPlan, newEnum, newPlan, protoMarshal, protoUnmarshal } from "./protojson.ts";
+import { protoMarshal, protoUnmarshal } from "./protojson.ts";
+import { addEnumValue, addField, endPlan, newEnum, newPlan, noPlan } from "./protoplan.ts";
+import { protoMarshalWire, protoUnmarshalWire } from "./protowire.ts";
 
 // ---- runtime ----
 
@@ -537,15 +539,19 @@ export function native$encoding$json$fastUnmarshal(data: S<number>, v: Iface | n
 export function native$encoding$json$syntaxError(data: S<number>): [string, number] {
   return jsonSyntax(bytesToString(data)) ?? ["", 0];
 }
-// protojson's Marshal and Unmarshal (see the patches of
-// google.golang.org/protobuf/encoding/protojson and protojson.ts).
+// protojson's and proto's Marshal and Unmarshal (see the patches of
+// google.golang.org/protobuf, protojson.ts, protowire.ts and protoplan.ts).
 export const native$google$golang$org$protobuf$encoding$protojson$goesmMarshal = protoMarshal;
 export const native$google$golang$org$protobuf$encoding$protojson$goesmUnmarshal = protoUnmarshal;
-export const native$google$golang$org$protobuf$encoding$protojson$goesmNewPlan = newPlan;
-export const native$google$golang$org$protobuf$encoding$protojson$goesmAddField = addField;
-export const native$google$golang$org$protobuf$encoding$protojson$goesmEndPlan = endPlan;
+export const native$google$golang$org$protobuf$encoding$protojson$goesmNoPlan = noPlan;
 export const native$google$golang$org$protobuf$encoding$protojson$goesmNewEnum = newEnum;
 export const native$google$golang$org$protobuf$encoding$protojson$goesmAddEnumValue = addEnumValue;
+export const native$google$golang$org$protobuf$internal$impl$goesmNewPlan = newPlan;
+export const native$google$golang$org$protobuf$internal$impl$goesmAddField = addField;
+export const native$google$golang$org$protobuf$internal$impl$goesmEndPlan = endPlan;
+export const native$google$golang$org$protobuf$proto$goesmMarshal = protoMarshalWire;
+export const native$google$golang$org$protobuf$proto$goesmUnmarshal = protoUnmarshalWire;
+export const native$google$golang$org$protobuf$proto$goesmNoPlan = noPlan;
 export function native$encoding$json$registerErrors(
   syntax: (msg: string, off: bigint) => Iface,
   type: (value: string, ptr: Iface, off: bigint, struct: string, field: string) => Iface,

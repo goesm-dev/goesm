@@ -167,12 +167,24 @@ func TestUseCaseLibraries(t *testing.T) {
 	}
 }
 
-// TestUseCaseProtoJSON checks that protojson encodes and decodes the usual
-// messages in the runtime (runtime/src/protojson.ts), without protobuf's own
-// code, which gives the same results many times slower.
-func TestUseCaseProtoJSON(t *testing.T) {
+// TestUseCaseProtoRuntime checks that proto and protojson encode and decode
+// the usual messages in the runtime (runtime/src/protowire.ts and
+// protojson.ts), without protobuf's own code, which gives the same results
+// many times slower.
+func TestUseCaseProtoRuntime(t *testing.T) {
 	requireNode(t)
-	js := buildPkg(t, testdata("usecases"), "./libs/protojsonkinds")
+	t.Run("wire", func(t *testing.T) {
+		testProtoOriginals(t, "protowirekinds", "goesmMarshalWireOriginal", "goesmUnmarshalWireOriginal")
+	})
+	t.Run("json", func(t *testing.T) {
+		testProtoOriginals(t, "protojsonkinds", "goesmMarshalOriginal", "goesmUnmarshalOriginal")
+	})
+}
+
+// testProtoOriginals checks that a program calls the original functions for
+// its random messages, but not for the plain ones.
+func testProtoOriginals(t *testing.T, program string, originals ...string) {
+	js := buildPkg(t, testdata("usecases"), "./libs/"+program)
 	// calls returns how often a run with env calls the original functions.
 	calls := func(env ...string) map[string]int {
 		dir := t.TempDir()
@@ -202,8 +214,10 @@ func TestUseCaseProtoJSON(t *testing.T) {
 			}
 			for _, r := range cov.Result {
 				for _, f := range r.Functions {
-					if strings.Contains(f.FunctionName, "marshalOriginal") || strings.Contains(f.FunctionName, "MarshalOriginal") {
-						n[f.FunctionName] += f.Ranges[0].Count
+					for _, o := range originals {
+						if strings.HasSuffix(f.FunctionName, o) {
+							n[o] += f.Ranges[0].Count
+						}
 					}
 				}
 			}
@@ -216,12 +230,9 @@ func TestUseCaseProtoJSON(t *testing.T) {
 		}
 	}
 	all := calls("COUNT=1")
-	if len(all) != 2 {
-		t.Errorf("original functions = %v; want those of Marshal and Unmarshal", all)
-	}
-	for name, n := range all {
-		if n == 0 {
-			t.Errorf("no message called %s", name)
+	for _, o := range originals {
+		if all[o] == 0 {
+			t.Errorf("no message called %s", o)
 		}
 	}
 }

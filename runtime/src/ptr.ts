@@ -102,6 +102,13 @@ export function arrayElemPtr(a: any[], i: number): any {
   return p;
 }
 
+// noElemPtr returns what unsafe.SliceData does for a slice that is not nil and
+// has no room for an element: a pointer that is not nil either.
+export function noElemPtr(): any {
+  return (noElem ??= new IndexPtr([], 0));
+}
+let noElem: IndexPtr | null = null;
+
 export function sliceElemPtr(s: Slice<any> | null, i: number): any {
   const n = s === null ? 0 : s.$length;
   if (i < 0 || i >= n) indexError(i, n);

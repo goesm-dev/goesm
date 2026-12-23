@@ -58,6 +58,12 @@ func main() {
 	fmt.Println(unsafe.String(p, 5), *p == 'h')
 	fmt.Println(string(unsafe.Slice(p, 5)))
 
+	// Empty and nil slices stay what they are.
+	for _, b := range [][]byte{nil, {}, make([]byte, 0, 4)} {
+		d := unsafe.SliceData(b)
+		fmt.Println(b == nil, d == nil, unsafe.Slice(d, 0) == nil, len(unsafe.Slice(d, len(b))))
+	}
+
 	b := []byte("bytes!")
 	q := unsafe.SliceData(b)
 	t := unsafe.Slice(q, 3)
