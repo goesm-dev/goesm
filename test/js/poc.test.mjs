@@ -400,6 +400,86 @@ test("JS calling ABI: a Go function and its wrapper", async () => {
   assert.equal(abi.goFuncOf(js), f);
   assert.equal(abi.goFuncOf(f), undefined);
   assert.equal(abi.callGoFunc(rt.box(t, f), ["あ"]), "あ!");
+  // The caller converts the results.
+  const convert = (...a) => a;
+  assert.deepEqual(abi.callGoFunc(rt.box(t, f), ["a"], convert), [rt.tString, "a!"]);
+  const two = rt.funcOf([rt.tInt], [rt.tInt, rt.tBool], false);
+  assert.deepEqual(abi.callGoFunc(rt.box(two, (n) => { rt.$R.r1 = true; return n; }), [3], convert), [[rt.tInt, 3, 0], [rt.tBool, true, 1]]);
+  // The type of a method may be the function that makes it.
+  const v = { n: 1 };
+  const withPair = rt.named("main", "P");
+  rt.setUnderlying(withPair, rt.structOf([], class {}));
+  rt.addMethods(withPair, { Pair: [(recv, n) => { rt.$R.r1 = recv === v; return n; }, () => two] });
+  assert.deepEqual(abi.callGoMethod(rt.box(withPair, v), "Pair", [3], convert), [[rt.tInt, 3, 0], [rt.tBool, true, 1]]);
+});
+
+test("JS calling ABI: converting again keeps what did not change", async () => {
+  const src = "../../runtime/src/";
+  const rt = await import(new URL(src + "index.ts", import.meta.url).href);
+  const abi = await import(new URL(src + "jsabi.ts", import.meta.url).href);
+  const { sliceOf, mapOf, ptrTo, tString, tInt, tBool } = rt;
+  const struct = (fields) => {
+    const names = Object.keys(fields);
+    class T {
+      constructor(...vs) { names.forEach((k, i) => (this[k] = vs[i])); }
+      $clone() { return Object.assign(new T(), this); }
+    }
+    return [rt.structOf(names.map((k) => [k, fields[k], 0, `json:"${k.toLowerCase()}"`]), T), T];
+  };
+  const slice = (...xs) => new rt.Slice([null, ...xs], 1, xs.length, xs.length);
+  const map = (o) => {
+    const m = rt.makeMap(tString);
+    for (const k in o) rt.mapSet(m, k, o[k]);
+    return m;
+  };
+  const [day, Day] = struct({ N: tInt });
+  const [item, Item] = struct({ ID: tString, Tags: sliceOf(tString), Due: ptrTo(day), Counts: mapOf(tString, tInt), Done: tBool, Pair: rt.arrayOf(tInt, 2), Bytes: sliceOf(rt.tUint8) });
+  const make = (id, n = 1) => new Item(id, slice("x", "\xc3\xa9"), new Day(n), map({ a: 1, b: 2 }), true, [1, 2], slice(1, 2));
+  const list = sliceOf(item);
+  assert.ok(abi.copies(list));
+
+  const before = abi.goToJS(list, slice(make("a"), make("b"), make("c")), true);
+  assert.deepEqual(before[1], { id: "b", tags: ["x", "é"], due: { n: 1 }, counts: { a: 1, b: 2 }, done: true, pair: [1, 2], bytes: new Uint8Array([1, 2]) });
+  // again converts the items; keeps are the elements that are the old ones.
+  const again = (...items) => {
+    const got = abi.goToJSAgain(list, slice(...items), before);
+    assert.deepEqual(got, abi.goToJS(list, slice(...items), true));
+    return got;
+  };
+  const kept = (xs) => xs.map((x) => before.indexOf(x));
+  assert.equal(again(make("a"), make("b"), make("c")), before);
+  const next = again(make("a"), make("b", 2), make("c"));
+  assert.deepEqual(kept(next), [0, -1, 2]);
+  // What did not change in a changed item is the old, too.
+  for (const k of ["tags", "counts", "pair", "bytes"]) assert.equal(next[1][k], before[1][k], k);
+  // Items that moved, were added and removed.
+  assert.deepEqual(kept(again(make("c"), make("a"), make("b"))), [2, 0, 1]);
+  assert.deepEqual(kept(again(make("b"), make("d"), make("c"), make("a"))), [1, -1, 2, 0]);
+  assert.deepEqual(kept(again(make("a"))), [0]);
+  assert.deepEqual(kept(again(make("a"), make("b"), make("c"), make("a"))), [0, 1, 2, 0]);
+  assert.deepEqual(again(), []);
+  assert.deepEqual(abi.goToJSAgain(list, null, before), []);
+  assert.equal(abi.goToJSAgain(list, null, before[0].tags.slice(2)).length, 0);
+
+  // Each field changed alone.
+  for (const change of [{ Tags: slice("x") }, { Tags: null }, { Due: null }, { Counts: map({ a: 1 }) }, { Counts: map({ a: 1, c: 2 }) }, { Counts: null }, { Done: false }, { Pair: [1, 3] }, { Bytes: slice(1, 3) }, { Bytes: null }]) {
+    const [got] = again(Object.assign(make("a"), change));
+    const key = Object.keys(change)[0].toLowerCase();
+    assert.notEqual(got, before[0]);
+    for (const k in got) assert.equal(Object.is(got[k], before[0][k]), k !== key, k);
+  }
+
+  // Types whose values may hold more than copies, or are compared elsewhere.
+  const [loop] = struct({ ID: tString });
+  loop.fields.push({ ...loop.fields[0], name: "Next", prop: "Next", type: ptrTo(loop), tag: "" });
+  assert.ok(abi.copies(loop));
+  const field = (name, type, embedded) => [name, type, embedded ? 1 : 0, embedded ? "" : `js:"x"`];
+  assert.equal(abi.copies(rt.structOf([field("A", list), field("B", mapOf(tString, tInt))], class {})), false);
+  assert.equal(abi.copies(rt.structOf([field("A", list), field("Item", item, true)], class {})), false);
+  for (const t of [rt.interfaceOf([]), rt.funcOf([], [], false), rt.tComplex128, mapOf(tInt, tInt)]) {
+    assert.equal(abi.copies(t), false, t.str);
+    assert.equal(abi.copies(sliceOf(struct({ ID: tString, X: t })[0])), false, t.str);
+  }
 });
 
 test("JS calling ABI: a time.Time is a Date", async () => {
