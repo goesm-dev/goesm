@@ -408,3 +408,246 @@ func SplitPost() int64 {
 	}
 	return x ^ y
 }
+
+var splitValues = []uint64{0, 1, 3, 10, 1<<31 - 1, 1 << 31, 1<<32 - 1, 1 << 32, 1<<32 + 5, 1<<53 + 1, 1<<63 - 1, 1 << 63, 1<<63 + 12345, 1<<64 - 2, 1<<64 - 1}
+
+// SplitDivide divides in a loop, on halves.
+func SplitDivide() []uint64 {
+	var out []uint64
+	for _, x := range splitValues {
+		h, s := uint64(7), int64(7)
+		for _, y := range splitValues[1:] {
+			h = h*31 + x/y
+			h = h*31 + x%y
+			s = s*31 + int64(x)/int64(y)
+			s = s*31 + int64(x)%int64(y)
+			h ^= x/10 + x%1000000007 + x/(1<<40) + x%(1<<33) + x%6000000000
+			s ^= int64(x)/10 - int64(x)%1000000007 + int64(x)/(-1<<40) + int64(x)%86400
+		}
+		out = append(out, h, uint64(s))
+	}
+	return out
+}
+
+func SplitDivideByZero() (out []string) {
+	try := func(f func(n int64) int64) {
+		defer func() { out = append(out, recover().(error).Error()) }()
+		for i := int64(3); i >= -3; i-- {
+			i += f(i) & 0
+		}
+	}
+	try(func(n int64) int64 { return (n*n + 1) / n })
+	try(func(n int64) int64 { return int64(uint64(n*3) % uint64(n)) })
+	try(func(n int64) int64 { n %= n; return n })
+	return out
+}
+
+// SplitCompare compares halves with halves and with constants.
+func SplitCompare() []uint64 {
+	var out []uint64
+	for _, x := range splitValues {
+		h := uint64(1)
+		is := func(b bool) {
+			h <<= 1
+			if b {
+				h ^= 0x1000193
+			}
+		}
+		for _, y := range splitValues {
+			u, v := x^h&0, y+h&0
+			s, t := int64(u), int64(v)
+			is(u == v)
+			is(u != v)
+			is(u < v)
+			is(u >= v)
+			is(s < t)
+			is(s <= t)
+			is(s > t)
+			is(u*v == 0)
+			is(s < 0)
+			is(s >= 0)
+			is(s > -1)
+			is(u > 1<<32)
+			is(u <= 1<<63)
+			is(u&(1<<63) != 0)
+			is(u>>40 == 0)
+		}
+		out = append(out, h)
+	}
+	return out
+}
+
+// SplitShortCircuit has operands that panic where a comparison of the high
+// halves decides.
+func SplitShortCircuit() (out []string) {
+	bs := []byte{1, 2, 3}
+	for i := range 5 {
+		func() {
+			defer func() {
+				if e := recover(); e != nil {
+					out = append(out, e.(error).Error())
+				}
+			}()
+			small := uint64(bs[i]) < 1<<40+uint64(i)
+			negative := int64(bs[i]) < -1<<40-int64(i)
+			dropped := uint64(bs[i])>>8 | uint64(bs[i])<<63<<1
+			out = append(out, strconv.FormatBool(small)+strconv.FormatBool(negative)+strconv.FormatUint(dropped, 10))
+		}()
+	}
+	return out
+}
+
+// SplitVariableShifts shifts by counts of several types.
+func SplitVariableShifts() []uint64 {
+	var out []uint64
+	for _, x := range splitValues {
+		h, s := x, int64(x)
+		for n := range 70 {
+			h = h*31 + x<<n ^ x>>uint8(n)
+			s = s*31 + int64(x)<<uint64(n) ^ int64(x)>>int64(n)
+			h ^= 1 << (n & 63)
+		}
+		out = append(out, h, uint64(s))
+	}
+	return out
+}
+
+func SplitNegativeShift() (r string) {
+	defer func() { r = recover().(error).Error() }()
+	x := uint64(1)
+	for n := 3; n > -3; n-- {
+		x += x << n
+	}
+	return "no panic"
+}
+
+// SplitBits calls math/bits and math on halves.
+func SplitBits() []uint64 {
+	var out []uint64
+	for _, x := range splitValues {
+		h, c := x, uint64(0)
+		for i, y := range splitValues {
+			h = bits.RotateLeft64(h, 13)*5 + bits.RotateLeft64(y, i) + bits.RotateLeft64(x, -i)
+			h ^= bits.ReverseBytes64(h + y)
+			h += uint64(uint(bits.Len64(h>>i))+7) + uint64(bits.LeadingZeros64(y))<<8 + uint64(bits.TrailingZeros64(h<<i))<<16 + uint64(bits.OnesCount64(h))<<24
+			var hi, lo uint64
+			hi, lo = bits.Mul64(h, y^x)
+			lo, c = bits.Add64(lo, h, c)
+			hi, c = bits.Add64(hi, 0, c)
+			h, c = bits.Sub64(lo, hi, c)
+			f := math.Float64frombits(h &^ (1 << 62))
+			h += math.Float64bits(f*1.5) + uint64(uint32(float32(math.Float64frombits(h>>12|1<<62))))
+			h = max(min(h, y, 1<<63), x>>1)
+		}
+		out = append(out, h, c)
+	}
+	return out
+}
+
+// SplitNumbers converts between halves and numbers.
+func SplitNumbers() []any {
+	var out []any
+	for _, x := range splitValues {
+		h := x
+		var f float64
+		n, u := 0, uint32(0)
+		for i := range 4 {
+			h = h*3 + uint64(i)
+			f += float64(h) - float64(int64(h))/3
+			n += int(h>>16) - int(int64(h)>>15) + int(uint8(h))
+			u = u*31 + uint32(h) + uint32(int32(h>>7))
+			h += uint64(n) + uint64(int8(u)) + uint64(u)<<20 + uint64(int64(-i))
+		}
+		out = append(out, h, f, n, u, []int{5, 6, 7}[h%3], "abcdef"[h&3:h&3+2])
+	}
+	return out
+}
+
+type splitBox struct {
+	u  uint64
+	is [3]int64
+	m  map[uint64]int64
+}
+
+// SplitMemory assigns through operators to fields, elements and pointers.
+func SplitMemory() []any {
+	b := splitBox{u: 1, m: map[uint64]int64{}}
+	p := &b.is[1]
+	w := make([]uint64, 3)
+	for i := range 100 {
+		w[i>>6] |= 1 << (i & 63) & 0x5555555555555555
+		w[2] = w[2]<<7 ^ w[i%2]*uint64(i)>>3
+		b.u = b.u*6364136223846793005 + w[2]>>5
+		b.is[i%3] -= int64(b.u>>33) * int64(i)
+		*p ^= b.is[2]<<9 | int64(i)
+		b.m[b.u%5] += *p % 1000003
+	}
+	return []any{b.u, b.is, b.m[0], b.m[1], b.m[2], w}
+}
+
+// SplitDefer changes a result held as halves in a deferred function.
+func SplitDefer() []uint64 {
+	f := func(x uint64) (h uint64, n int64) {
+		defer func() {
+			h ^= h >> 32
+			n = -n
+		}()
+		for range 5 {
+			h = (h ^ x) * 0x9e3779b97f4a7c15
+			n += int64(h >> 5)
+			if h&7 == x {
+				return h + 1, n
+			}
+		}
+		return
+	}
+	var out []uint64
+	for x := range uint64(8) {
+		h, n := f(x)
+		out = append(out, h, uint64(n))
+	}
+	return out
+}
+
+// SplitForInit initializes the variables of a loop in order.
+func SplitForInit() []any {
+	var calls []string
+	next := func(name string, x uint64) uint64 {
+		calls = append(calls, name)
+		return x + uint64(len(calls))
+	}
+	var sum uint64
+	for i, x, s, y := int(next("i", 1)), next("x", 2)*3, strconv.FormatUint(next("s", 3), 2), next("y", 4); i < 6; i, x = i+1, x*x+y {
+		sum = sum*31 + x>>3 + y + uint64(len(s))
+	}
+	for x, _ := next("x2", 5), next("blank", 6); x < 1e6; x = x*x + 1 {
+		sum = sum*31 + x
+	}
+	return []any{sum, calls}
+}
+
+// SplitEqual compares halves of which only the high one reads an element
+// that may not exist.
+func SplitEqual() []any {
+	var out []any
+	try := func(f func([]uint32, uint64) bool) {
+		for _, xs := range [][]uint32{nil, {3}} {
+			for _, y := range []uint64{0, 5, 3 << 32} {
+				func() {
+					defer func() {
+						if e := recover(); e != nil {
+							out = append(out, "panic")
+						}
+					}()
+					out = append(out, f(xs, y))
+				}()
+			}
+		}
+	}
+	try(func(xs []uint32, y uint64) bool { return uint64(xs[0])<<32 == y+0 })
+	try(func(xs []uint32, y uint64) bool { return uint64(xs[0])<<32 != y+0 })
+	try(func(xs []uint32, y uint64) bool { return y*1 == uint64(xs[0])<<32 })
+	try(func(xs []uint32, y uint64) bool { return y*1 != uint64(xs[0])<<32|7 })
+	try(func(xs []uint32, y uint64) bool { return uint64(xs[0])<<32|y&1 == y^2 })
+	return out
+}
