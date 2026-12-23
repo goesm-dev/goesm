@@ -20,6 +20,8 @@ import (
 	"cmp"
 	"encoding"
 	"encoding/base64"
+	"encoding/json/jsontext"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
 	"math"
@@ -38,14 +40,15 @@ func Marshal(v any) ([]byte, error) {
 		return b, nil
 	}
 	if jsonV2() {
-		return marshalV2(v)
+		return marshalV2(v, true)
 	}
-	return marshalLegacy(v)
+	return marshalLegacy(v, true)
 }
 
-// marshalV2 is Marshal by json v2 with v1 options, as in Go.
-func marshalV2(v any) ([]byte, error) {
-	return jsonv2.Marshal(v, DefaultOptionsV1())
+// marshalV2 is Marshal by json v2 with v1 options, as in Go, without
+// escaping <, > and & unless escapeHTML is set.
+func marshalV2(v any, escapeHTML bool) ([]byte, error) {
+	return jsonv2.Marshal(v, DefaultOptionsV1(), jsontext.EscapeForHTML(escapeHTML))
 }
 
 // fastMarshal is Marshal(v) for the values the runtime encodes, or nil.
@@ -1271,11 +1274,12 @@ func mayAppendQuote(b []byte, quoted bool) []byte {
 }
 
 // marshalLegacy is Marshal with the encoder of encoding/json's own
-// implementation (GOEXPERIMENT=nojsonv2), with json v2's errors.
-func marshalLegacy(v any) ([]byte, error) {
+// implementation (GOEXPERIMENT=nojsonv2), with json v2's errors, without
+// escaping <, > and & unless escapeHTML is set.
+func marshalLegacy(v any, escapeHTML bool) ([]byte, error) {
 	e := newEncodeState()
 	defer encodeStatePool.Put(e)
-	err := e.marshal(v, encOpts{escapeHTML: true})
+	err := e.marshal(v, encOpts{escapeHTML: escapeHTML})
 	if err != nil {
 		return nil, err
 	}
@@ -1283,61 +1287,14 @@ func marshalLegacy(v any) ([]byte, error) {
 	return buf, nil
 }
 
-// ---- indent.go's appendCompact ----
-
-// appendCompact appends the output src of a MarshalJSON method, which
-// json v2 validates (checkValid), compacted.
-func appendCompact(dst, src []byte, escape bool) ([]byte, error) {
+// appendCompact appends the output src of a MarshalJSON method, which json
+// v2 validates (checkValid), compacted. It always escapes U+2028 and U+2029,
+// and <, > and & if escapeHTML is set, as json v2 does with v1 options.
+func appendCompact(dst, src []byte, escapeHTML bool) ([]byte, error) {
 	if err := checkValid(src); err != nil {
 		return dst, err
 	}
-	origLen := len(dst)
-	scan := newScanner()
-	defer freeScanner(scan)
-	start := 0
-	for i, c := range src {
-		if escape && (c == '<' || c == '>' || c == '&') {
-			if start < i {
-				dst = append(dst, src[start:i]...)
-			}
-			dst = append(dst, '\\', 'u', '0', '0', hex[c>>4], hex[c&0xF])
-			start = i + 1
-		}
-		// Convert U+2028 and U+2029 (E2 80 A8 and E2 80 A9).
-		if escape && c == 0xE2 && i+2 < len(src) && src[i+1] == 0x80 && src[i+2]&^1 == 0xA8 {
-			if start < i {
-				dst = append(dst, src[start:i]...)
-			}
-			dst = append(dst, '\\', 'u', '2', '0', '2', hex[src[i+2]&0xF])
-			start = i + 3
-		}
-		v := scan.step(scan, c)
-		if v >= scanSkipSpace {
-			if v == scanError {
-				break
-			}
-			if start < i {
-				dst = append(dst, src[start:i]...)
-			}
-			start = i + 1
-		}
-	}
-	if scan.eof() == scanError {
-		return dst[:origLen], scan.err
-	}
-	if start < len(src) {
-		dst = append(dst, src[start:]...)
-	}
-	return dst, nil
-}
-
-func appendNewline(dst []byte, prefix, indent string, depth int) []byte {
-	dst = append(dst, '\n')
-	dst = append(dst, prefix...)
-	for i := 0; i < depth; i++ {
-		dst = append(dst, indent...)
-	}
-	return dst
+	return compact(dst, src, escapeHTML, true), nil
 }
 
 // ---- tables.go ----

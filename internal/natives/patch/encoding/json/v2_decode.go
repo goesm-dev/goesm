@@ -52,11 +52,16 @@ func unmarshalV2(data []byte, v any) error {
 	return jsonv2.Unmarshal(data, v, DefaultOptionsV1())
 }
 
+// decodeV2 is unmarshalV2 with the options of a Decoder.
+func decodeV2(data []byte, v any, useNumber, disallowUnknownFields bool) error {
+	return jsonv2.Unmarshal(data, v, DefaultOptionsV1(), unmarshalAnyWithRawNumber(useNumber), jsonv2.RejectUnknownMembers(disallowUnknownFields))
+}
+
 // jsonV2 reports whether the program declares methods named MarshalJSONTo
 // or UnmarshalJSONFrom outside encoding/json: methods of json v2's own
 // interfaces, which only json v2 calls. goesm lowers it to a constant, and
-// leaves out (as never called) unmarshalV2 and marshalV2 if it is false,
-// or unmarshalLegacy and marshalLegacy if it is true.
+// leaves out (as never called) the functions above and marshalV2 if it is
+// false, or unmarshalLegacy, decodeLegacy and marshalLegacy if it is true.
 func jsonV2() bool { return true }
 
 // fastUnmarshal is Unmarshal(data, v) when the runtime decodes it and it
@@ -1382,7 +1387,13 @@ func unmarshalLegacy(data []byte, v any) error {
 	if err := checkValid(data); err != nil {
 		return err
 	}
-	var d decodeState
+	return decodeLegacy(data, v, false, false)
+}
+
+// decodeLegacy is unmarshalLegacy for valid JSON with the options of a
+// Decoder.
+func decodeLegacy(data []byte, v any, useNumber, disallowUnknownFields bool) error {
+	d := decodeState{useNumber: useNumber, disallowUnknownFields: disallowUnknownFields}
 	d.init(data)
 	return d.unmarshal(v)
 }

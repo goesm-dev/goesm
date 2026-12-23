@@ -507,6 +507,10 @@ func signature(t *ast.FuncType) string {
 //
 // A package may have several init functions, so a patch's init replaces only
 // those of the file it patches.
+//
+// A patch whose package comment has the directive "//goesm:replacefile" takes
+// the place of the whole file, for one whose types the patch changes: what it
+// replaces would not type-check.
 func patch(fset *token.FileSet, f *ast.File, names map[string]bool, importPath, base string) (*ast.File, error) {
 	var pf *ast.File
 	if p, ok := natives.Patch(importPath, base); ok {
@@ -514,6 +518,10 @@ func patch(fset *token.FileSet, f *ast.File, names map[string]bool, importPath, 
 		pf, err = parser.ParseFile(fset, p.Name, p.Src, parser.AllErrors|parser.ParseComments|parser.SkipObjectResolution)
 		if err != nil {
 			return nil, err
+		}
+		if replacesFile(pf) {
+			f.Decls, f.Imports = pf.Decls, pf.Imports
+			return f, nil
 		}
 	}
 	patchesInit := false
@@ -614,6 +622,19 @@ func patch(fset *token.FileSet, f *ast.File, names map[string]bool, importPath, 
 	}
 	f.Decls = append(append(imports, f.Decls...), rest...)
 	return f, nil
+}
+
+// replacesFile reports whether the patch pf has the directive
+// "//goesm:replacefile".
+func replacesFile(pf *ast.File) bool {
+	if pf.Doc != nil {
+		for _, c := range pf.Doc.List {
+			if c.Text == "//goesm:replacefile" {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // allDropped reports whether every variable vs declares is in dropped.

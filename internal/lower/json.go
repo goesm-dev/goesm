@@ -489,9 +489,9 @@ func (p *Program) JSONv2() bool {
 // ones.
 func (p *Program) jsonLeftOut() map[string]bool {
 	if p.JSONv2() {
-		return map[string]bool{"encoding/json.marshalLegacy": true, "encoding/json.unmarshalLegacy": true}
+		return map[string]bool{"encoding/json.marshalLegacy": true, "encoding/json.unmarshalLegacy": true, "encoding/json.decodeLegacy": true}
 	}
-	return map[string]bool{"encoding/json.marshalV2": true, "encoding/json.unmarshalV2": true}
+	return map[string]bool{"encoding/json.marshalV2": true, "encoding/json.unmarshalV2": true, "encoding/json.decodeV2": true}
 }
 
 // jsonErrorTypes are the error types of encoding/json that the runtime
