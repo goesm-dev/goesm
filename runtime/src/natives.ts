@@ -31,6 +31,7 @@ import {
 import type { S } from "./index.ts";
 import { fmtFixed, fmtShortest, formatFloat64, mayTie, parseFloat64, roundToEven, sprintf, tieScale } from "./fmt.ts";
 import { AESKey, aesDecrypt, aesEncrypt, cbcDecrypt, cbcEncrypt, ctrXOR, gcmOpen, gcmSeal } from "./aes.ts";
+import { adler32, crc32Castagnoli, crc32IEEE, huffmanInit, inflate, inflateBufio, inflateRest, inflateRestString } from "./flate.ts";
 import { type HashState, hashConstantTimeSum, hashLoad, hashOnce, hashSave, hmacSum, md5, newHash, pbkdf2, sha1, sha224, sha256, sha384, sha512, sha512_224, sha512_256 } from "./hash.ts";
 import { jsonMarshal, jsonSyntax, jsonUnmarshal, registerJSONErrors, registerTypeOf } from "./json.ts";
 import { addEnumValue, addField, endPlan, newEnum, newPlan, protoMarshal, protoUnmarshal } from "./protojson.ts";
@@ -596,39 +597,69 @@ export function native$fmt$jsSprintf(format: string, a: S<Iface | null>): [strin
 // string as it is and another string decoded as Go decodes it, each
 // invalid byte becoming U+FFFD, and positions are mapped back to bytes. The
 // latest string decoded is kept for the searches that follow on it.
-const regexps = new Map<string, [RegExp, RegExp | null]>();
-let rxLast = "", rxASCII = true, rxText = "", rxOffs: Uint32Array | null = null;
+interface Rx {
+  src: string;
+  // 0, rxEmpty or rxBytes.
+  kind: number;
+  // The number of capture groups, and their names, separated by commas.
+  nsub: number;
+  names: string;
+  // The RegExp with the flag g, and with d too, made when first needed.
+  g: RegExp | null;
+  d: RegExp | null;
+  // The latest template of ReplaceAllString and its translation, which
+  // String.replace takes unless several is set.
+  repl: string;
+  tmpl: string;
+  several: boolean;
+}
+// The pattern can match the empty string.
+const rxEmpty = 1;
+// The pattern matches only ASCII characters, and not the empty string: it
+// matches the same bytes in the Go string itself, whatever else is in it.
+const rxBytes = 2;
 
-export function native$regexp$execJS(src: string, s: string, pos: number, ncap: number): S<number> | null {
-  let e = regexps.get(src);
-  if (e === undefined) {
-    e = [new RegExp(src, "g"), null];
-    regexps.set(src, e);
-  }
+export function native$regexp$newJS(src: string, kind: number, nsub: number, names: string): Rx {
+  return { src, kind, nsub, names, g: null, d: null, repl: "", tmpl: "", several: false };
+}
+
+let rxLast = "", rxText = "", rxOffs: Uint32Array = new Uint32Array(1);
+// The byte offsets of the code units of the string rxInput returned last,
+// and of its end, or null if it returned the Go string itself.
+let rxAt: Uint32Array | null = null;
+
+function rxInput(rx: Rx, s: string): string {
+  rxAt = null;
+  if (rx.kind === rxBytes || isASCII(s)) return s;
   if (s !== rxLast) {
-    rxLast = s;
-    rxASCII = isASCII(s);
-    if (!rxASCII) {
-      const units: number[] = [], offs: number[] = [];
-      for (let i = 0; i < s.length;) {
-        const r = decodeRuneAt(s, i), w = $R.r1;
-        if (r > 0xffff) {
-          units.push(0xd800 + ((r - 0x10000) >> 10), 0xdc00 + ((r - 0x10000) & 0x3ff));
-          offs.push(i, i);
-        } else {
-          units.push(r);
-          offs.push(i);
-        }
-        i += w;
+    const units: number[] = [], offs: number[] = [];
+    for (let i = 0; i < s.length;) {
+      const r = decodeRuneAt(s, i), w = $R.r1;
+      if (r > 0xffff) {
+        units.push(0xd800 + ((r - 0x10000) >> 10), 0xdc00 + ((r - 0x10000) & 0x3ff));
+        offs.push(i, i);
+      } else {
+        units.push(r);
+        offs.push(i);
       }
-      offs.push(s.length);
-      let t = "";
-      for (let i = 0; i < units.length; i += 8192) t += String.fromCharCode(...units.slice(i, i + 8192));
-      rxText = t;
-      rxOffs = Uint32Array.from(offs);
+      i += w;
     }
+    offs.push(s.length);
+    let t = "";
+    for (let i = 0; i < units.length; i += 8192) t += String.fromCharCode(...units.slice(i, i + 8192));
+    rxLast = s;
+    rxText = t;
+    rxOffs = Uint32Array.from(offs);
   }
-  const t = rxASCII ? s : rxText, offs = rxASCII ? null : rxOffs!;
+  rxAt = rxOffs;
+  return rxText;
+}
+
+const rxRe = (rx: Rx) => (rx.g ??= new RegExp(rx.src, "g"));
+const rxReD = (rx: Rx) => (rx.d ??= new RegExp(rx.src, "dg"));
+
+export function native$regexp$execJS(rx: Rx, s: string, pos: number, ncap: number): S<number> | null {
+  const t = rxInput(rx, s), offs = rxAt;
   let start = pos;
   if (offs !== null) {
     // The code unit at byte offset pos, the start of a rune.
@@ -640,7 +671,7 @@ export function native$regexp$execJS(src: string, s: string, pos: number, ncap: 
     }
     start = lo;
   }
-  const re = ncap > 2 ? (e[1] ??= new RegExp(src, "dg")) : e[0];
+  const re = ncap > 2 ? rxReD(rx) : rxRe(rx);
   re.lastIndex = start;
   let m = re.exec(t);
   // An empty match can fall between the halves of a surrogate pair, where
@@ -649,20 +680,193 @@ export function native$regexp$execJS(src: string, s: string, pos: number, ncap: 
     re.lastIndex = m.index + 1;
     m = re.exec(t);
   }
-  if (m === null) return null;
+  return m === null ? null : sliceLit(rxBounds(m, ncap, offs));
+}
+
+// rxBounds returns the byte offsets of the bounds of the first ncap/2
+// groups of m, -1 for a group that did not match.
+function rxBounds(m: RegExpExecArray, ncap: number, offs: Uint32Array | null): number[] {
   const at = (i: number) => (offs === null ? i : offs[i]);
+  if (ncap === 2) return [at(m.index), at(m.index + m[0].length)];
   const out: number[] = [];
-  if (ncap > 2) {
-    const ind = m.indices!;
-    for (let i = 0; i < ncap >> 1; i++) {
-      const g = ind[i];
-      if (g === undefined) out.push(-1, -1);
-      else out.push(at(g[0]), at(g[1]));
+  for (let i = 0; i < ncap >> 1; i++) {
+    const g = m.indices![i];
+    if (g === undefined) out.push(-1, -1);
+    else out.push(at(g[0]), at(g[1]));
+  }
+  return out;
+}
+
+export function native$regexp$matchJS(rx: Rx, s: string): boolean {
+  const t = rxInput(rx, s);
+  if (rxAt !== null && rx.kind === rxEmpty) {
+    // rxEach leaves out an empty match between the halves of a surrogate
+    // pair.
+    let found = false;
+    rxEach(rx, s, 1, false, () => { found = true; });
+    return found;
+  }
+  const re = rxRe(rx);
+  re.lastIndex = 0;
+  return re.test(t);
+}
+
+// rxEach calls f with the first n matches of rx in s, all if n is negative,
+// that Go's regexp finds, and their bounds in bytes: a RegExp also finds an
+// empty match right after another match. With d, the matches of a decoded
+// string have indices.
+function rxEach(rx: Rx, s: string, n: number, d: boolean, f: (m: RegExpExecArray, a: number, b: number, offs: Uint32Array | null) => void): void {
+  const t = rxInput(rx, s), offs = rxAt;
+  const re = d ? rxReD(rx) : rxRe(rx);
+  re.lastIndex = 0;
+  for (let end = -1; n !== 0;) {
+    const m = re.exec(t);
+    if (m === null) break;
+    const i = m.index, j = i + m[0].length;
+    if (i === j) {
+      re.lastIndex = j + 1;
+      if (i === end || (offs !== null && i > 0 && offs[i] === offs[i - 1])) continue;
     }
-  } else if (ncap > 0) {
-    out.push(at(m.index), at(m.index + m[0].length));
+    end = j;
+    n--;
+    if (offs === null) f(m, i, j, offs);
+    else f(m, offs[i], offs[j], offs);
+  }
+}
+
+// rxGroups returns the groups of the match m of rx in s, "" for one that did
+// not match.
+function rxGroups(m: RegExpExecArray, s: string, offs: Uint32Array | null): S<string> {
+  const out: string[] = [];
+  for (let i = 0; i < m.length; i++) {
+    const g = m[i];
+    if (g === undefined) out.push("");
+    else if (offs === null) out.push(g);
+    else out.push(s.slice(offs[m.indices![i]![0]], offs[m.indices![i]![1]]));
   }
   return sliceLit(out);
+}
+
+export function native$regexp$findJS(rx: Rx, s: string): S<string> | null {
+  let r: S<string> | null = null;
+  const t = rxInput(rx, s);
+  if (rxAt !== null) {
+    rxEach(rx, s, 1, true, (m, _a, _b, offs) => { r = rxGroups(m, s, offs); });
+    return r;
+  }
+  const re = rxRe(rx);
+  re.lastIndex = 0;
+  const m = re.exec(t);
+  return m === null ? null : rxGroups(m, s, null);
+}
+
+export function native$regexp$findAllJS(rx: Rx, s: string, n: number): S<string> | null {
+  const t = rxInput(rx, s);
+  if (n < 0 && rxAt === null && rx.kind !== rxEmpty) {
+    const m = t.match(rxRe(rx));
+    return m === null ? null : sliceLit(m);
+  }
+  const out: string[] = [];
+  rxEach(rx, s, n, false, (_m, a, b) => out.push(s.slice(a, b)));
+  return out.length === 0 ? null : sliceLit(out);
+}
+
+export function native$regexp$findAllSubJS(rx: Rx, s: string, n: number): S<S<string>> | null {
+  rxInput(rx, s);
+  const out: S<string>[] = [];
+  rxEach(rx, s, n, rxAt !== null, (m, _a, _b, offs) => out.push(rxGroups(m, s, offs)));
+  return out.length === 0 ? null : sliceLit(out);
+}
+
+export function native$regexp$findAllIndexJS(rx: Rx, s: string, n: number, ncap: number): S<S<number>> | null {
+  const out: S<number>[] = [];
+  rxEach(rx, s, n, ncap > 2, (m, _a, _b, offs) => out.push(sliceLit(rxBounds(m, ncap, offs))));
+  return out.length === 0 ? null : sliceLit(out);
+}
+
+export function native$regexp$boundsJS(rx: Rx, s: string): S<number> {
+  const out: number[] = [];
+  rxEach(rx, s, -1, false, (_m, a, b) => out.push(a, b));
+  return sliceLit(out);
+}
+
+export function native$regexp$splitJS(rx: Rx, s: string): S<string> | null {
+  if (rx.kind === rxEmpty || rx.nsub > 0) return null;
+  const t = rxInput(rx, s);
+  return rxAt === null ? sliceLit(t.split(rxRe(rx))) : null;
+}
+
+// ReplaceAllString and, with literal, ReplaceAllLiteralString.
+export function native$regexp$replaceJS(rx: Rx, s: string, repl: string, literal: boolean): string {
+  if (literal) repl = repl.replaceAll("$", "$$$$");
+  else {
+    if (repl !== rx.repl) {
+      rx.tmpl = rxTemplate(rx, repl);
+      rx.repl = repl;
+    }
+    repl = rx.tmpl;
+  }
+  const t = rxInput(rx, s);
+  if (rxAt === null && rx.kind !== rxEmpty && (literal || !rx.several)) return t.replace(rxRe(rx), repl);
+  // Strings, and what to put between them: "$", or the first of the groups
+  // that matched.
+  const parts = repl.split(/\$(\$|&|\d\d|<[\d,]*>)/);
+  const groups = parts.map((p, i) => (i & 1 && p !== "$" ? (p === "&" ? [0] : p.match(/\d+/g)!.map(Number)) : null));
+  let out = "", end = 0;
+  rxEach(rx, s, -1, rxAt !== null && parts.length > 1, (m, a, b, offs) => {
+    out += s.slice(end, a) + parts[0];
+    for (let i = 1; i < parts.length; i += 2) {
+      const g = groups[i] === null ? undefined : groups[i]!.find((g) => m[g] !== undefined);
+      if (groups[i] === null) out += "$";
+      else if (g === 0) out += s.slice(a, b);
+      else if (g !== undefined) out += offs === null ? m[g] : s.slice(offs[m.indices![g]![0]], offs[m.indices![g]![1]]);
+      out += parts[i + 1];
+    }
+    end = b;
+  });
+  return out + s.slice(end);
+}
+
+// rxTemplate translates the template repl of Regexp.Expand to one of
+// String.replace: $& for $0, $01 for the first group. A template refers to a
+// group by number or name; one that is not there is "". A name that several
+// groups have is the first of them that matched, $<1,2>, which String.replace
+// does not have.
+function rxTemplate(rx: Rx, repl: string): string {
+  let out = "";
+  rx.several = false;
+  for (;;) {
+    const i = repl.indexOf("$");
+    if (i < 0) return out + repl;
+    out += repl.slice(0, i);
+    repl = repl.slice(i + 1);
+    if (repl.startsWith("$")) {
+      out += "$$";
+      repl = repl.slice(1);
+      continue;
+    }
+    const brace = repl.startsWith("{") ? 1 : 0;
+    let j = brace;
+    while (j < repl.length) {
+      const r = decodeRuneAt(repl, j);
+      if (!/^[\p{L}\p{Nd}_]$/u.test(String.fromCodePoint(r))) break;
+      j += $R.r1;
+    }
+    const name = repl.slice(brace, j);
+    if (name === "" || (brace > 0 && repl[j] !== "}")) {
+      out += "$$";
+      continue;
+    }
+    repl = repl.slice(j + brace);
+    // A number with a leading zero is a name.
+    const num = /^(0|[1-9]\d{0,8})$/.test(name);
+    const g = num ? [+name] : rx.names.split(",").flatMap((n, i) => (n === name ? [i + 1] : []));
+    if (g.length > 1) {
+      out += "$<" + g + ">";
+      rx.several = true;
+    } else if (g[0] === 0) out += "$&";
+    else if (g[0] <= rx.nsub) out += "$" + (g[0] < 10 ? "0" : "") + g[0];
+  }
 }
 
 // strings.Split with a separator and strings.Join (see the strings patch).
@@ -1256,6 +1460,17 @@ export const native$crypto$sha512$once512 = (p: S<number>, out: number[]): void 
 export const native$crypto$sha512$once384 = (p: S<number>, out: number[]): void => hashOnce(sha384, p, out);
 export const native$crypto$sha512$once512_224 = (p: S<number>, out: number[]): void => hashOnce(sha512_224, p, out);
 export const native$crypto$sha512$once512_256 = (p: S<number>, out: number[]): void => hashOnce(sha512_256, p, out);
+
+// ---- compress/flate and its checksums ----
+
+export const native$compress$flate$inflate = inflate;
+export const native$compress$flate$inflateBufio = inflateBufio;
+export const native$compress$flate$rest = inflateRest;
+export const native$compress$flate$restString = inflateRestString;
+export const native$compress$flate$huffmanInit = huffmanInit;
+export const native$hash$crc32$archUpdateIEEE = crc32IEEE;
+export const native$hash$crc32$archUpdateCastagnoli = crc32Castagnoli;
+export const native$hash$adler32$update = adler32;
 
 // ---- crypto/internal/fips140/aes ----
 

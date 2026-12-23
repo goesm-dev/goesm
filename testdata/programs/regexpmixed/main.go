@@ -45,7 +45,8 @@ var (
 	date    = regexp.MustCompile(`(\d{4})-(\d{2})-(\d{2})`)
 	alt     = regexp.MustCompile(`a|ab`)
 	tag     = regexp.MustCompile(`<([a-z]+)>`)
-	refused = regexp.MustCompile(`(a+)+b`) // exponential under backtracking
+	refused = regexp.MustCompile(`(a+)+b`)     // exponential under backtracking
+	loops   = regexp.MustCompile(`(?:a+x?)+b`) // likewise
 	nullRep = regexp.MustCompile(`(?:a{0,1}x?)*y`)
 )
 
@@ -58,6 +59,7 @@ func main() {
 
 	// Translation refuses these: Go's engine.
 	fmt.Println(refused.FindStringSubmatchIndex(strings.Repeat("a", 30)+"b"), refused.MatchString(strings.Repeat("a", 28)))
+	fmt.Println(loops.FindStringIndex(strings.Repeat("a", 60)), loops.FindStringIndex("aaxab"))
 	fmt.Println(nullRep.FindAllStringIndex(in, -1))
 
 	// A pattern given at run time: Go's engine.

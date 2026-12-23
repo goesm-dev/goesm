@@ -8,11 +8,12 @@
 // translated there matches with the engine's RegExp
 // (internal/lower/regexpjs.go). compile finds the pattern's translation
 // with jsPattern, whose body the lowering writes, and find runs the RegExp
-// (exec.go). The other patterns, a RuneReader and leftmost-longest
-// matching use Go's engine, which a program whose every match runs a
-// RegExp leaves out. The methods that read a RuneReader call findReader
-// (exec.go). replaceAll and matches convert a []byte to a string
-// once for all the searches they make.
+// (exec.go). The methods that find all matches in a string, or replace
+// them, are one call of the runtime each. The other patterns, a RuneReader
+// and leftmost-longest matching use Go's engine, which a program whose
+// every match runs a RegExp leaves out. The methods that read a RuneReader
+// call findReader (exec.go). replaceAll and matches convert a []byte to a
+// string once for all the searches they make.
 package regexp
 
 import (
@@ -47,10 +48,14 @@ type Regexp struct {
 	// but it is otherwise read-only.
 	longest bool // whether regexp prefers leftmost-longest match
 
-	js     string  // the source of the RegExp it matches with, or ""
-	goRe   *Regexp // expr compiled for Go's engine, once goEngine needs it
-	goLong *Regexp // the same, leftmost-longest
+	js     *jsRegexp // the RegExp it matches with, or nil
+	goRe   *Regexp   // expr compiled for Go's engine, once goEngine needs it
+	goLong *Regexp   // the same, leftmost-longest
 }
+
+// jsRegexp is a RegExp and what the runtime keeps with it (Rx in
+// runtime/src/natives.ts).
+type jsRegexp struct{}
 
 // compile uses the RegExp translated from expr if there is one.
 //
@@ -96,6 +101,7 @@ func (re *Regexp) goEngine() *Regexp {
 // entry jsPattern returns for it.
 func compileJS(expr, e string) *Regexp {
 	src, e, _ := strings.Cut(e, "\x00")
+	kind, e, _ := strings.Cut(e, "\x00")
 	n, e, _ := strings.Cut(e, "\x00")
 	complete, e, _ := strings.Cut(e, "\x00")
 	names, prefix, _ := strings.Cut(e, "\x00")
@@ -103,6 +109,7 @@ func compileJS(expr, e string) *Regexp {
 	for i := 0; i < len(n); i++ {
 		nsub = nsub*10 + int(n[i]-'0')
 	}
+	js := newJS(src, int(kind[0]-'0'), nsub, names)
 	subexpNames := make([]string, nsub+1)
 	for i := 1; i <= nsub; i++ {
 		subexpNames[i], names, _ = strings.Cut(names, ",")
@@ -115,7 +122,7 @@ func compileJS(expr, e string) *Regexp {
 		prefix:         prefix,
 		prefixComplete: complete == "1",
 		matchcap:       2 * (nsub + 1),
-		js:             src,
+		js:             js,
 	}
 }
 
@@ -135,7 +142,7 @@ func (re *Regexp) replaceAll(bsrc []byte, src string, nmatch int, repl func(dst 
 
 	// The RegExp matches a string, converted once.
 	fb, fs := bsrc, src
-	if re.js != "" && bsrc != nil {
+	if re.js != nil && bsrc != nil {
 		fb, fs = nil, string(bsrc)
 	}
 
@@ -205,7 +212,7 @@ func (re *Regexp) matches(s string, b []byte, max, ncap int) iter.Seq[[]int] {
 		}
 		// The RegExp matches a string, converted once.
 		fb, fs := b, s
-		if re.js != "" && b != nil {
+		if re.js != nil && b != nil {
 			fb, fs = nil, string(b)
 		}
 		var matches []int
@@ -253,6 +260,185 @@ func (re *Regexp) matches(s string, b []byte, max, ncap int) iter.Seq[[]int] {
 			}
 		}
 	}
+}
+
+// usesJS reports whether re matches a string with its RegExp.
+func (re *Regexp) usesJS() bool { return re.js != nil && !re.longest }
+
+// MatchString reports whether the string s
+// contains any match of the regular expression re.
+func (re *Regexp) MatchString(s string) bool {
+	if re.usesJS() {
+		return matchJS(re.js, s)
+	}
+	return re.doMatch(nil, nil, s)
+}
+
+// Match reports whether the byte slice b
+// contains any match of the regular expression re.
+func (re *Regexp) Match(b []byte) bool {
+	if re.usesJS() {
+		return matchJS(re.js, string(b))
+	}
+	return re.doMatch(nil, b, "")
+}
+
+// FindStringSubmatch returns a slice of strings holding the text of the
+// leftmost match of the regular expression in s and the matches, if any, of
+// its subexpressions, as defined by the 'Submatch' description in the
+// package comment.
+// A return value of nil indicates no match.
+//
+//goesm:original findStringSubmatchGo
+func (re *Regexp) FindStringSubmatch(s string) []string {
+	if re.usesJS() {
+		return findJS(re.js, s)
+	}
+	return re.findStringSubmatchGo(s)
+}
+
+// FindAllString returns the text of all matches for re in s.
+// If n >= 0, FindAllString returns no more than n matches.
+// See [Regexp.AllString] for the equivalent iterator form.
+//
+//goesm:original findAllStringGo
+func (re *Regexp) FindAllString(s string, n int) []string {
+	if re.usesJS() {
+		return findAllJS(re.js, s, n)
+	}
+	return re.findAllStringGo(s, n)
+}
+
+// FindAllStringIndex returns the locations of all matches for re in s.
+// If n >= 0, FindAllStringIndex returns no more than n matches.
+// See [Regexp.AllStringIndex] for the equivalent iterator form.
+//
+//goesm:original findAllStringIndexGo
+func (re *Regexp) FindAllStringIndex(s string, n int) [][]int {
+	if re.usesJS() {
+		return findAllIndexJS(re.js, s, n, 2)
+	}
+	return re.findAllStringIndexGo(s, n)
+}
+
+// FindAllStringSubmatch returns the locations of all matches for re in s,
+// including submatch locations.
+// In each returned match m, m[0] is the overall match,
+// m[1] is the first submatch, and so on.
+// If n >= 0, FindAllStringSubmatch returns no more than n matches.
+// See [Regexp.AllStringSubmatch] for the equivalent iterator form.
+//
+//goesm:original findAllStringSubmatchGo
+func (re *Regexp) FindAllStringSubmatch(s string, n int) [][]string {
+	if re.usesJS() {
+		return findAllSubJS(re.js, s, n)
+	}
+	return re.findAllStringSubmatchGo(s, n)
+}
+
+// FindAllStringSubmatchIndex returns the locations of all matches for re in s,
+// including submatch locations.
+// In each returned match m, the overall match is s[m[0]:m[1]],
+// the first submatch is s[m[2]:m[3]], and so on.
+// If n >= 0, FindAllStringSubmatchIndex returns no more than n matches.
+// See [Regexp.AllStringSubmatchIndex] for the equivalent iterator form.
+//
+//goesm:original findAllStringSubmatchIndexGo
+func (re *Regexp) FindAllStringSubmatchIndex(s string, n int) [][]int {
+	if re.usesJS() {
+		return findAllIndexJS(re.js, s, n, re.prog.NumCap)
+	}
+	return re.findAllStringSubmatchIndexGo(s, n)
+}
+
+// Split slices s into substrings separated by the expression and returns a
+// slice of the substrings between those expression matches.
+//
+//goesm:original splitGo
+func (re *Regexp) Split(s string, n int) []string {
+	if n < 0 && s != "" && re.usesJS() {
+		if r := splitJS(re.js, s); r != nil {
+			return r
+		}
+	}
+	return re.splitGo(s, n)
+}
+
+// ReplaceAllString returns a copy of src, replacing matches of the [Regexp]
+// with the replacement string repl.
+// Inside repl, $ signs are interpreted as in [Regexp.Expand].
+//
+//goesm:original replaceAllStringGo
+func (re *Regexp) ReplaceAllString(src, repl string) string {
+	if re.usesJS() {
+		return replaceJS(re.js, src, repl, false)
+	}
+	return re.replaceAllStringGo(src, repl)
+}
+
+// ReplaceAllLiteralString returns a copy of src, replacing matches of the [Regexp]
+// with the replacement string repl. The replacement repl is substituted directly,
+// without using [Regexp.Expand].
+//
+//goesm:original replaceAllLiteralStringGo
+func (re *Regexp) ReplaceAllLiteralString(src, repl string) string {
+	if re.usesJS() {
+		return replaceJS(re.js, src, repl, true)
+	}
+	return re.replaceAllLiteralStringGo(src, repl)
+}
+
+// ReplaceAllStringFunc returns a copy of src in which all matches of the
+// [Regexp] have been replaced by the return value of function repl applied
+// to the matched substring. The replacement returned by repl is substituted
+// directly, without using [Regexp.Expand].
+//
+//goesm:original replaceAllStringFuncGo
+func (re *Regexp) ReplaceAllStringFunc(src string, repl func(string) string) string {
+	if !re.usesJS() {
+		return re.replaceAllStringFuncGo(src, repl)
+	}
+	out, end := "", 0
+	bounds := boundsJS(re.js, src)
+	for i := 0; i < len(bounds); i += 2 {
+		m := src[bounds[i]:bounds[i+1]]
+		out += src[end:bounds[i]] + repl(m)
+		end = bounds[i+1]
+	}
+	return out + src[end:]
+}
+
+// ReplaceAll returns a copy of src, replacing matches of the [Regexp]
+// with the replacement text repl.
+// Inside repl, $ signs are interpreted as in [Regexp.Expand].
+//
+//goesm:original replaceAllGo
+func (re *Regexp) ReplaceAll(src, repl []byte) []byte {
+	if re.usesJS() {
+		return bytesOf(replaceJS(re.js, string(src), string(repl), false))
+	}
+	return re.replaceAllGo(src, repl)
+}
+
+// ReplaceAllLiteral returns a copy of src, replacing matches of the [Regexp]
+// with the replacement bytes repl. The replacement repl is substituted directly,
+// without using [Regexp.Expand].
+//
+//goesm:original replaceAllLiteralGo
+func (re *Regexp) ReplaceAllLiteral(src, repl []byte) []byte {
+	if re.usesJS() {
+		return bytesOf(replaceJS(re.js, string(src), string(repl), true))
+	}
+	return re.replaceAllLiteralGo(src, repl)
+}
+
+// bytesOf returns the bytes of s, nil if there are none, as what replaceAll
+// appended to a nil slice.
+func bytesOf(s string) []byte {
+	if s == "" {
+		return nil
+	}
+	return []byte(s)
 }
 
 // MustCompile is like [Compile] but panics if the expression cannot be parsed.
