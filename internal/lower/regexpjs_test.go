@@ -31,6 +31,13 @@ func TestTranslateRegexp(t *testing.T) {
 		{`(?:(a)|b)+`, ""}, // JavaScript resets the capture in each iteration
 		{`(?:|a)?`, ""},    // an iteration that matches nothing
 		{`(a+)+b`, ""},     // exponential backtracking
+		{`(?:a+b?)+c`, ""}, // likewise, in one repetition or the one around it
+		{`(?:\w+\s?)*$`, ""},
+		{`(?:x|a+b*)+c`, ""},
+		// The inner repetition is not needed (denest).
+		{`"(?:[a-z]+|\\.)*"`, `\u0022(?:[a-z]|\u005c(?:[\u0000-\u0009\u000b-\ud7ff\ue000-\uffff]|\ud800[\udc00-\udfff]|[\ud801-\udbfe][\udc00-\udfff]|\udbff[\udc00-\udfff]))*\u0022`},
+		{`(?:a+|b*)*c`, `(?:a|b)*c`},
+		{`(?:a+?|b)+c`, ""},
 		// Quadratic: each split of a run of spaces, each start in a run.
 		{`^(\S+)\s+(.*)$`, `^((?:[\u0000-\u0008\u000b\u000e-\u001f\u0021-\ud7ff\ue000-\uffff]|\ud800[\udc00-\udfff]|[\ud801-\udbfe][\udc00-\udfff]|\udbff[\udc00-\udfff])+)[\u0009-\u000a\u000c-\u000d\u0020]+((?:[\u0000-\u0009\u000b-\ud7ff\ue000-\uffff]|\ud800[\udc00-\udfff]|[\ud801-\udbfe][\udc00-\udfff]|\udbff[\udc00-\udfff])*)$`},
 		{`\d+x`, `[0-9]+x`},
@@ -51,7 +58,7 @@ func TestTranslateRegexp(t *testing.T) {
 		// its last choice loses it (denull).
 		{`(?:[ \t]|(?:\r\n|\n){0,1})*>`, `(?:[\u0009\u0020]|\u000d\u000a|\u000a)*\u003e`},
 		{`(?:a|b?)*c`, `(?:a|b)*c`},
-		{`x(?:y|z*)+`, `x(?:y|z+)*`},
+		{`x(?:y|z*)+`, `x(?:y|z)*`},
 		{`(?:|a)*b`, ""},     // the empty string first
 		{`(?:a?|b)*c`, ""},   // likewise, before b
 		{`(?:a|b??)*c`, ""},  // likewise, non-greedy
@@ -75,8 +82,8 @@ func TestRegexpEntry(t *testing.T) {
 	}
 	re := regexp.MustCompile(expr)
 	prefix, complete := re.LiteralPrefix()
-	want := regexpEntry("ab(c)(d)(e)", 3, complete, re.SubexpNames(), prefix)
-	if e != want || prefix != "abcde" || !strings.HasSuffix(e, "\x003\x001\x00x,,y\x00abcde") {
+	want := regexpEntry("ab(c)(d)(e)", rxBytes, 3, complete, re.SubexpNames(), prefix)
+	if e != want || prefix != "abcde" || !strings.HasSuffix(e, "\x002\x003\x001\x00x,,y\x00abcde") {
 		t.Errorf("got %q, want %q", e, want)
 	}
 }

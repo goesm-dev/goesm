@@ -113,11 +113,26 @@ func (p *Program) UnicodeClasses() bool {
 }
 
 // regexpLeftOut are the functions of package regexp that a program
-// matching with RegExps never calls: Go's parser and engines, and the
-// quoting of a pattern that failed to compile (leftOut in emit.go).
+// matching with RegExps never calls: Go's parser and engines, the methods
+// that use them, and the quoting of a pattern that failed to compile
+// (leftOut in emit.go).
 var regexpLeftOut = map[string]bool{
-	"regexp.compileGo": true, "(*regexp.Regexp).findText": true, "(*regexp.Regexp).findGo": true,
-	"regexp.quote": true, "regexp.compileError": true,
+	"regexp.compileGo":                              true,
+	"regexp.quote":                                  true,
+	"regexp.compileError":                           true,
+	"(*regexp.Regexp).findText":                     true,
+	"(*regexp.Regexp).findGo":                       true,
+	"(*regexp.Regexp).doMatch":                      true,
+	"(*regexp.Regexp).findStringSubmatchGo":         true,
+	"(*regexp.Regexp).findAllStringGo":              true,
+	"(*regexp.Regexp).findAllStringIndexGo":         true,
+	"(*regexp.Regexp).findAllStringSubmatchGo":      true,
+	"(*regexp.Regexp).findAllStringSubmatchIndexGo": true,
+	"(*regexp.Regexp).replaceAllStringGo":           true,
+	"(*regexp.Regexp).replaceAllLiteralStringGo":    true,
+	"(*regexp.Regexp).replaceAllStringFuncGo":       true,
+	"(*regexp.Regexp).replaceAllGo":                 true,
+	"(*regexp.Regexp).replaceAllLiteralGo":          true,
 }
 
 // FieldLeftOut reports whether reachable code only stores fn in function
