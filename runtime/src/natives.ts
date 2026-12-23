@@ -31,6 +31,7 @@ import {
 import type { S } from "./index.ts";
 import { fmtFixed, fmtShortest, formatFloat64, mayTie, parseFloat64, roundToEven, sprintf, tieScale } from "./fmt.ts";
 import { AESKey, aesDecrypt, aesEncrypt, cbcDecrypt, cbcEncrypt, ctrXOR, gcmOpen, gcmSeal } from "./aes.ts";
+import { adler32, crc32Castagnoli, crc32IEEE, huffmanInit, inflate, inflateBufio, inflateRest, inflateRestString } from "./flate.ts";
 import { type HashState, hashConstantTimeSum, hashLoad, hashOnce, hashSave, hmacSum, md5, newHash, pbkdf2, sha1, sha224, sha256, sha384, sha512, sha512_224, sha512_256 } from "./hash.ts";
 import { jsonMarshal, jsonSyntax, jsonUnmarshal, registerJSONErrors, registerTypeOf } from "./json.ts";
 import { addEnumValue, addField, endPlan, newEnum, newPlan, protoMarshal, protoUnmarshal } from "./protojson.ts";
@@ -1256,6 +1257,17 @@ export const native$crypto$sha512$once512 = (p: S<number>, out: number[]): void 
 export const native$crypto$sha512$once384 = (p: S<number>, out: number[]): void => hashOnce(sha384, p, out);
 export const native$crypto$sha512$once512_224 = (p: S<number>, out: number[]): void => hashOnce(sha512_224, p, out);
 export const native$crypto$sha512$once512_256 = (p: S<number>, out: number[]): void => hashOnce(sha512_256, p, out);
+
+// ---- compress/flate and its checksums ----
+
+export const native$compress$flate$inflate = inflate;
+export const native$compress$flate$inflateBufio = inflateBufio;
+export const native$compress$flate$rest = inflateRest;
+export const native$compress$flate$restString = inflateRestString;
+export const native$compress$flate$huffmanInit = huffmanInit;
+export const native$hash$crc32$archUpdateIEEE = crc32IEEE;
+export const native$hash$crc32$archUpdateCastagnoli = crc32Castagnoli;
+export const native$hash$adler32$update = adler32;
 
 // ---- crypto/internal/fips140/aes ----
 
