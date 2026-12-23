@@ -592,7 +592,7 @@ export function native$fmt$jsSprintf(format: string, a: S<Iface | null>): [strin
 }
 
 // regexp's matching with a RegExp (see the regexp patch and
-// internal/lower/regexpjs.go). The RegExp, over UTF-16 code units with
+// internal/natives/regexpjs/regexpjs.go). The RegExp, over UTF-16 code units with
 // the runes above U+FFFF spelled as surrogate pairs, matches an ASCII
 // string as it is and another string decoded as Go decodes it, each
 // invalid byte becoming U+FFFD, and positions are mapped back to bytes. The
@@ -604,9 +604,8 @@ interface Rx {
   // The number of capture groups, and their names, separated by commas.
   nsub: number;
   names: string;
-  // The RegExp with the flag g, and with d too, made when first needed.
-  g: RegExp | null;
-  d: RegExp | null;
+  // The RegExps made so far (rxRe).
+  res: RegExp[];
   // The latest template of ReplaceAllString and its translation, which
   // String.replace takes unless several is set.
   repl: string;
@@ -620,7 +619,7 @@ const rxEmpty = 1;
 const rxBytes = 2;
 
 export function native$regexp$newJS(src: string, kind: number, nsub: number, names: string): Rx {
-  return { src, kind, nsub, names, g: null, d: null, repl: "", tmpl: "", several: false };
+  return { src, kind, nsub, names, res: [], repl: "", tmpl: "", several: false };
 }
 
 let rxLast = "", rxText = "", rxOffs: Uint32Array = new Uint32Array(1);
@@ -655,8 +654,15 @@ function rxInput(rx: Rx, s: string): string {
   return rxText;
 }
 
-const rxRe = (rx: Rx) => (rx.g ??= new RegExp(rx.src, "g"));
-const rxReD = (rx: Rx) => (rx.d ??= new RegExp(rx.src, "dg"));
+// rxRe returns the RegExp for the string rxInput returned last, made when
+// first needed: with the flag d if the matches need indices, and for a Go
+// string itself without the surrogate pairs, which it cannot match but which
+// take JavaScriptCore time (rxSet in internal/natives/regexpjs/regexpjs.go).
+function rxRe(rx: Rx, d: boolean): RegExp {
+  const i = (d ? 1 : 0) + (rxAt === null ? 0 : 2);
+  return (rx.res[i] ??= new RegExp(rxAt === null ? rx.src.replace(rxPairs, "$1") : rx.src, d ? "dg" : "g"));
+}
+const rxPairs = /\(\?:(\[[^\]]*\])(?:\|(?:\\ud\w{3}|\[\\ud[^\]]*\]){2})+\)/g;
 
 export function native$regexp$execJS(rx: Rx, s: string, pos: number, ncap: number): S<number> | null {
   const t = rxInput(rx, s), offs = rxAt;
@@ -671,7 +677,7 @@ export function native$regexp$execJS(rx: Rx, s: string, pos: number, ncap: numbe
     }
     start = lo;
   }
-  const re = ncap > 2 ? rxReD(rx) : rxRe(rx);
+  const re = rxRe(rx, ncap > 2);
   re.lastIndex = start;
   let m = re.exec(t);
   // An empty match can fall between the halves of a surrogate pair, where
@@ -706,7 +712,7 @@ export function native$regexp$matchJS(rx: Rx, s: string): boolean {
     rxEach(rx, s, 1, false, () => { found = true; });
     return found;
   }
-  const re = rxRe(rx);
+  const re = rxRe(rx, false);
   re.lastIndex = 0;
   return re.test(t);
 }
@@ -717,7 +723,7 @@ export function native$regexp$matchJS(rx: Rx, s: string): boolean {
 // string have indices.
 function rxEach(rx: Rx, s: string, n: number, d: boolean, f: (m: RegExpExecArray, a: number, b: number, offs: Uint32Array | null) => void): void {
   const t = rxInput(rx, s), offs = rxAt;
-  const re = d ? rxReD(rx) : rxRe(rx);
+  const re = rxRe(rx, d);
   re.lastIndex = 0;
   for (let end = -1; n !== 0;) {
     const m = re.exec(t);
@@ -754,7 +760,7 @@ export function native$regexp$findJS(rx: Rx, s: string): S<string> | null {
     rxEach(rx, s, 1, true, (m, _a, _b, offs) => { r = rxGroups(m, s, offs); });
     return r;
   }
-  const re = rxRe(rx);
+  const re = rxRe(rx, false);
   re.lastIndex = 0;
   const m = re.exec(t);
   return m === null ? null : rxGroups(m, s, null);
@@ -763,7 +769,7 @@ export function native$regexp$findJS(rx: Rx, s: string): S<string> | null {
 export function native$regexp$findAllJS(rx: Rx, s: string, n: number): S<string> | null {
   const t = rxInput(rx, s);
   if (n < 0 && rxAt === null && rx.kind !== rxEmpty) {
-    const m = t.match(rxRe(rx));
+    const m = t.match(rxRe(rx, false));
     return m === null ? null : sliceLit(m);
   }
   const out: string[] = [];
@@ -793,7 +799,7 @@ export function native$regexp$boundsJS(rx: Rx, s: string): S<number> {
 export function native$regexp$splitJS(rx: Rx, s: string): S<string> | null {
   if (rx.kind === rxEmpty || rx.nsub > 0) return null;
   const t = rxInput(rx, s);
-  return rxAt === null ? sliceLit(t.split(rxRe(rx))) : null;
+  return rxAt === null ? sliceLit(t.split(rxRe(rx, false))) : null;
 }
 
 // ReplaceAllString and, with literal, ReplaceAllLiteralString.
@@ -807,7 +813,7 @@ export function native$regexp$replaceJS(rx: Rx, s: string, repl: string, literal
     repl = rx.tmpl;
   }
   const t = rxInput(rx, s);
-  if (rxAt === null && rx.kind !== rxEmpty && (literal || !rx.several)) return t.replace(rxRe(rx), repl);
+  if (rxAt === null && rx.kind !== rxEmpty && (literal || !rx.several)) return t.replace(rxRe(rx, false), repl);
   // Strings, and what to put between them: "$", or the first of the groups
   // that matched.
   const parts = repl.split(/\$(\$|&|\d\d|<[\d,]*>)/);

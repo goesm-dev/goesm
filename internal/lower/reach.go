@@ -101,6 +101,13 @@ func (p *Program) RegexpOnlyJS() bool {
 	return !p.regexpGo && len(p.regexpPatterns) > 0
 }
 
+// RegexpLate reports whether the program may compile a pattern that is not
+// known at compile time, which it translates to a RegExp itself.
+func (p *Program) RegexpLate() bool {
+	p.reachOnce.Do(p.reach)
+	return p.regexpLate
+}
+
 // UnicodeClasses reports whether the program may parse a regular expression
 // with a Unicode class (\p or \P): whether reachable code outside regexp
 // passes a pattern that is not a constant to one of patternFuncs, or one
@@ -121,7 +128,6 @@ var regexpLeftOut = map[string]bool{
 	"regexp.quote":                                  true,
 	"regexp.compileError":                           true,
 	"(*regexp.Regexp).findText":                     true,
-	"(*regexp.Regexp).findGo":                       true,
 	"(*regexp.Regexp).doMatch":                      true,
 	"(*regexp.Regexp).findStringSubmatchGo":         true,
 	"(*regexp.Regexp).findAllStringGo":              true,
@@ -134,6 +140,10 @@ var regexpLeftOut = map[string]bool{
 	"(*regexp.Regexp).replaceAllGo":                 true,
 	"(*regexp.Regexp).replaceAllLiteralGo":          true,
 }
+
+// regexpTranslate translates a pattern to a RegExp at run time: it is left
+// out unless RegexpLate.
+const regexpTranslate = "regexp.translate"
 
 // FieldLeftOut reports whether reachable code only stores fn in function
 // fields it never calls (fieldLeftOut).
@@ -155,10 +165,18 @@ func (p *Program) reach() {
 	}
 	maps.Copy(left, p.protoLeftOut())
 	p.reachFrom(left)
+	again := false
 	if !p.regexpGo && len(p.regexpPatterns) > 0 {
 		for name := range regexpLeftOut {
 			left[name] = true
 		}
+		again = true
+	}
+	if !p.regexpLate && p.reachedFuncs[regexpTranslate] {
+		left[regexpTranslate] = true
+		again = true
+	}
+	if again {
 		p.reachFrom(left)
 	}
 	p.leftOutFuncs = map[*types.Func]bool{}
@@ -177,7 +195,7 @@ func (p *Program) reachFrom(leftOut map[string]bool) {
 	p.effectsOnce.Do(p.findEffects)
 	p.printedMethods = map[*types.Func]bool{}
 	p.reflectedMethods = map[*types.Func]bool{}
-	p.unicodeClasses, p.regexpGo = false, false
+	p.unicodeClasses, p.regexpGo, p.regexpLate = false, false, false
 	p.reachedFuncs = map[string]bool{}
 	p.reachedBodies = map[*types.Func]bool{}
 	p.reachedVarInits = map[ast.Node]bool{}
@@ -310,7 +328,7 @@ func (p *Program) reachFrom(leftOut map[string]bool) {
 			p.reachedFuncs[fn.FullName()] = true
 		}
 		if fn.FullName() == "(*regexp.Regexp).UnmarshalText" {
-			p.unicodeClasses = true
+			p.unicodeClasses, p.regexpLate = true, true
 		}
 		if regexpGoFuncs[fn.FullName()] {
 			p.regexpGo = true
@@ -611,7 +629,8 @@ func (p *Program) reachFrom(leftOut map[string]bool) {
 				p.unicodeClasses = true
 			}
 			if regexpJSFuncs[fn.FullName()] && b.pkg.PkgPath != "regexp" {
-				s, ok := knownPattern[id]
+				s, known := knownPattern[id]
+				ok := known
 				if ok {
 					if _, done := p.regexpPatterns[s]; !done {
 						p.regexpPatterns[s], _ = translateRegexp(s)
@@ -620,6 +639,9 @@ func (p *Program) reachFrom(leftOut map[string]bool) {
 				}
 				if !ok {
 					p.regexpGo = true
+				}
+				if !known {
+					p.regexpLate = true
 				}
 			}
 			if abstractMethod(fn) {

@@ -98,7 +98,7 @@ func TestAsyncStaysLocal(t *testing.T) {
 			syncStd: map[string][]string{"regexp": {
 				"MustCompile", "Regexp$MatchString", "Regexp$Match", "Regexp$FindAllString", "Regexp$FindStringSubmatch",
 				"Regexp$FindStringSubmatchIndex", "Regexp$FindAllIndex", "Regexp$ReplaceAllString", "Regexp$Split",
-				"Regexp$findIn", "machine$match$sync", "Regexp$onePassIn", "Regexp$backtrackIn",
+				"Regexp$findIn", "machine$match$sync", "Regexp$run$sync", "Regexp$backtrackIn",
 			}},
 		},
 	} {
