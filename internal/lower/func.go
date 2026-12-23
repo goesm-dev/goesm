@@ -504,6 +504,8 @@ func (fe *funcEmitter) funcBody(recvList *ast.FieldList, ftype *ast.FuncType, bo
 	}
 	box(recvList)
 	box(ftype.Params)
+	fe.splitParams(recvList)
+	fe.splitParams(ftype.Params)
 	fe.int32Params(ftype.Params)
 	if fe.containsRecover(body) {
 		// Whether this call is the deferred call itself, the one frame in
@@ -541,6 +543,12 @@ func (fe *funcEmitter) funcBody(recvList *ast.FieldList, ftype *ast.FuncType, bo
 				n = fe.declare(r)
 			} else {
 				n = fe.declareName(fmt.Sprintf("$r%d", i))
+			}
+			if fe.isSplit(r) {
+				w.ln("let %s;", fe.splitDecl(r, "0n"))
+				fe.results = append(fe.results, fe.splitRead(r))
+				fe.resultTs = append(fe.resultTs, r.Type())
+				continue
 			}
 			init := fe.zero(r.Type())
 			ref := n
@@ -667,9 +675,18 @@ func (fe *funcEmitter) setResults(m string, vals []string) {
 		if fe.named && isAggregate(fe.resultTs[i]) {
 			fe.w.ln("%s%s;", m, fe.aggregateSet(fe.results[i], fe.resultTs[i], v))
 		} else {
-			fe.w.ln("%s%s = %s;", m, fe.results[i], v)
+			fe.w.ln("%s%s;", m, fe.resultSetter(i, v))
 		}
 	}
+}
+
+// resultSetter returns the expression that assigns val to the i-th result
+// variable.
+func (fe *funcEmitter) resultSetter(i int, val string) string {
+	if r := fe.sig.Results().At(i); fe.named && fe.isSplit(r) {
+		return fe.splitSetter(r, val)
+	}
+	return fe.results[i] + " = " + val
 }
 
 // funcLit lowers a function literal to a JS arrow function.

@@ -131,7 +131,13 @@ docs/                 GopherJS 比較、生成物の実例
 
 V8 (Chrome、Node、Deno) では BigInt が 4 つ中 3 つで最速の正確な表現で、hash では number とほぼ同じです。JavaScriptCore (Safari、Bun) では uint32 2 つより 3〜18 倍遅くなります。2 分割は lowering と JS API で、すべての `int64` の変数・field・引数・戻り値を 2 倍にします。BigInt は lowering と exported API を単純に保ち、どこでも正確なので、これを表現として採用しました。
 
-ループの中で多く演算するローカル変数については、値の表現を変えずに 2 分割の経路を使います。実装は `internal/lower/split64.go` にあります。最も深いループでの演算が BigInt との変換より多い `int64` と `uint64` のローカル変数は、`x$hi` と `x$lo` の 2 つの int32 のローカル変数で持ちます。この変数の加算、減算、乗算、ビット演算、定数でのシフトは、int32 の演算と `Math.imul` になります。BigInt に変換するのは、値が関数の演算から出る箇所だけです。たとえば、関数の呼び出し、メモリへの格納、戻り値がこれにあたります。これにより、FNV-1a 64 は V8 でも JavaScriptCore でもネイティブに近い速さで動きます。xorshift のように、ローカル変数の `int64` か `uint64` のフィールド 1 つに、そのフィールド、ローカル変数、定数から代入する文が続く場合も、その間はフィールドをローカル変数に写して計算し、最後に 1 回だけ書き戻します (`internal/lower/fieldpromo.go`)。テストのために、`GOESM_SPLIT64=off` でこの lowering を止め、`GOESM_SPLIT64=all` ですべての候補に適用できます。
+関数の中の演算では、その方が安い箇所に限り、値の表現を変えずに 2 分割の経路を使います。`int64` と `uint64` のローカル変数は、`x$hi` と `x$lo` の 2 つの int32 のローカル変数で持つことができ、演算は被演算子の上位と下位の 32 bit で計算できます。対象は、加算、減算、乗算、除算、ビット演算、シフト、比較、型変換、`min` と `max`、`math.Float64bits` と `Float64frombits`、`math/bits` の 64-bit の関数です。実装は `internal/lower/split64.go` にあり、長い演算は `runtime/src/pair.ts` にあります。BigInt に変換するのは、値を使う側が BigInt を必要とする箇所だけです。関数の呼び出し、メモリへの格納、戻り値がこれにあたります。
+
+どちらで計算するかは `internal/lower/pairflow.go` が選びます。関数の中の 64-bit の変数、演算、型変換をグラフの節点とします。2 つの終端への辺には、その節点を BigInt で計算するときと 2 分割で計算するときのコストを、節点の間の辺には、値を一方の形から他方へ変換するコストを与え、いずれも囲むループの数に応じて大きくします。このグラフの最小カットが、最も安い選び方です。2 分割のコードは長いので、ループの外では、何度も実行されうる関数でだけ使います。ループの中から呼ばれる関数、自分自身を呼ぶ関数、それらから呼ばれる関数がこれにあたります (`internal/lower/hot.go`)。コストは V8 と JavaScriptCore の間の値にしています。レジスタにある BigInt の演算は、V8 では 2 分割の演算とほぼ同じ速さですが、JavaScriptCore では 20 ns 以上かかります。引数と戻り値の変換は、メモリから読んだ値の変換より高く見積もります。V8 は小さい関数をインライン化し、その BigInt をレジスタに置いたままにするためです。
+
+変換には、`BigInt64Array` と `Int32Array` の両方から見える 8 byte のバッファを 1 つ使います。BigInt のシフトと切り詰めで変換するのに比べ、かかる時間は Bun で 3 分の 1、Node で 20 分の 1 です。結果が 2 分割になる runtime の関数は、下位 32 bit を返し、上位 32 bit をこのバッファに残します。呼び出し側は、`lo = $rt.lo64(x), hi = $rt.hi64()` のように、呼び出しの直後にそれを読みます。
+
+これにより、FNV-1a 64 は V8 でも JavaScriptCore でもネイティブに近い速さで動きます。xorshift のように、ローカル変数の `int64` か `uint64` のフィールド 1 つに、そのフィールド、ローカル変数、定数から代入する文が続く場合も、その間はフィールドをローカル変数に写して計算し、最後に 1 回だけ書き戻します (`internal/lower/fieldpromo.go`)。テストのために、`GOESM_SPLIT64=off` で 2 分割を止め、`GOESM_SPLIT64=all` で 2 分割にできるものすべてに適用できます。
 
 ### 32 bit 以下の整数
 
@@ -202,6 +208,7 @@ function F() {
 | `ptr.ts` | Cell / field pointer / element pointer、型 parameter 経由の load / store |
 | `string.ts` | byte string ⇔ UTF-8 / rune、JS 境界変換 |
 | `int.ts` | 整数除算・剰余 (0 除算 panic)、shift、64-bit bit 演算、min / max |
+| `pair.ts` | 2 つの int32 に分けた 64-bit 整数: 変換、除算、乗算、変数でのシフト、128-bit の結果 |
 | `panic.ts` | GoPanic、runtime error 型、Defers、recover |
 | `chan.ts` | channel、select、goroutine の起動と数、`main` の実行 (終了 status、crash 出力、deadlock) |
 | `complex.ts` | 複素数 |

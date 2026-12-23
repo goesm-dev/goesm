@@ -105,6 +105,9 @@ func (p *Program) Facts() (digests map[*packages.Package][32]byte, ok bool) {
 	for k, v := range p.boxed {
 		add("boxed", k, strconv.FormatBool(v))
 	}
+	for k, v := range p.hot {
+		add("hot", k, strconv.FormatBool(v))
+	}
 	for k, v := range p.linkPulls {
 		add("linkPull", k, v)
 	}

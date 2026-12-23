@@ -342,6 +342,10 @@ func (fe *funcEmitter) defineRaw(m string, v *types.Var, init string) {
 		return
 	}
 	n := fe.declare(v)
+	if fe.isSplit(v) {
+		fe.w.ln("%slet %s;", m, fe.splitDecl(v, init))
+		return
+	}
 	if fe.hoisted[v] {
 		if fe.boxed(v) {
 			init = "$rt.cell(" + init + ")"
@@ -442,7 +446,12 @@ func (fe *funcEmitter) assign(s *ast.AssignStmt) {
 		lv := fe.opLvalue(s.Lhs[0], s.Rhs[0])
 		t := fe.info.TypeOf(s.Lhs[0])
 		var val string
-		if op == token.SHL || op == token.SHR {
+		if fe.pe.pairs[s.Lhs[0]] {
+			g := &pairGen{fe: fe}
+			hi, lo := g.fromBig(lv.get)
+			hi, lo = g.operate(s.Tok, hi, lo, s.Rhs[0], t, "")
+			val = wrapPre2(g, fe.materialize(hi, lo, t))
+		} else if op == token.SHL || op == token.SHR {
 			val = fe.shift(op, lv.get, fe.shiftCount(s.Rhs[0]), t)
 		} else {
 			val = fe.arith(op, lv.get, fe.valueOf(s.Rhs[0], t), t)
@@ -655,11 +664,14 @@ func (fe *funcEmitter) discard(m, val string) {
 			return
 		}
 	}
-	if jsIdent.MatchString(v) || jsLiteral.MatchString(v) {
+	if jsIdent.MatchString(v) || jsLiteral.MatchString(v) || pairRead.MatchString(v) {
 		return
 	}
 	fe.w.ln("%s%s;", m, val)
 }
+
+// pairRead matches the value of a variable held as two halves.
+var pairRead = regexp.MustCompile(`^\$rt\.pair[UI]64\([\w$]+\$hi, [\w$]+\$lo\)$`)
 
 // raceNoop reports whether x is a call of an internal/race function, which
 // does nothing without the race detector, whose arguments have no effect:
@@ -811,6 +823,9 @@ func (fe *funcEmitter) lvalueOf(e ast.Expr, prepare int) lvalue {
 			return lvalue{get: "undefined", set: func(rhs string) string { return rhs }}
 		}
 		v := fe.info.Uses[x].(*types.Var)
+		if fe.isSplit(v) {
+			return lvalue{get: fe.splitRead(v), set: func(rhs string) string { return fe.splitSetter(v, rhs) }}
+		}
 		if _, isTP := types.Unalias(t).(*types.TypeParam); isTP && fe.boxed(v) {
 			n := fe.nameOf(v)
 			return lvalue{get: n + ".v", set: func(rhs string) string {
@@ -982,15 +997,31 @@ func (fe *funcEmitter) forStmt(s *ast.ForStmt, label string) {
 	// Go 1.22+: variables declared by the init statement are per-iteration,
 	// which JS `for (let ...)` provides natively. A boxed loop variable needs
 	// a fresh cell per iteration (copied before the post statement).
-	if as, ok := s.Init.(*ast.AssignStmt); ok && as.Tok == token.DEFINE && perIter && len(as.Lhs) == len(as.Rhs) {
+	if as, ok := s.Init.(*ast.AssignStmt); ok && as.Tok == token.DEFINE && perIter && len(as.Lhs) == len(as.Rhs) && !slices.ContainsFunc(as.Lhs, isBlank) {
 		var decls, renew []string
+		lastSplit := -1
 		for i, l := range as.Lhs {
-			v, _ := fe.info.Defs[l.(*ast.Ident)].(*types.Var)
-			if v == nil {
-				decls = nil
-				break
+			if fe.splitVar(l) != nil {
+				lastSplit = i
+			}
+		}
+		for i, l := range as.Lhs {
+			v := fe.info.Defs[l.(*ast.Ident)].(*types.Var)
+			if fe.isSplit(v) {
+				g := &pairGen{fe: fe}
+				hi, lo := g.value(as.Rhs[i], v.Type())
+				if pre := g.flush(hi, lo); pre != "" {
+					w.ln("%s%s;", fe.mark(as), pre)
+				}
+				fe.declare(v)
+				vh, vl := fe.splitNames(v)
+				decls = append(decls, vh+": number = "+hi, vl+": number = "+lo)
+				continue
 			}
 			val := fe.initValue(v, as.Rhs[i])
+			if i < lastSplit && !jsLiteral.MatchString(stripMarks(val)) {
+				val = fe.forceTmp(val) // before the temporaries of the halves
+			}
 			n := fe.declare(v)
 			if fe.boxed(v) {
 				decls = append(decls, fmt.Sprintf("%s: $rt.Cell<%s> = $rt.cell(%s)", n, fe.ts(v.Type()), val))
@@ -1002,20 +1033,18 @@ func (fe *funcEmitter) forStmt(s *ast.ForStmt, label string) {
 				}
 			}
 		}
-		if decls != nil {
-			if s.Cond != nil {
-				cond = fe.expr(s.Cond)
-			}
-			posts := renew
-			if s.Post != nil {
-				posts = append(posts, fe.stmtExpr(s.Post))
-			}
-			post = strings.Join(posts, ", ")
-			w.ln("%s%sfor (let %s; %s; %s) {", fe.mark(s), labelPrefix(label), strings.Join(decls, ", "), cond, post)
-			fe.block(s.Body.List)
-			w.ln("}")
-			return
+		if s.Cond != nil {
+			cond = fe.expr(s.Cond)
 		}
+		posts := renew
+		if s.Post != nil {
+			posts = append(posts, fe.stmtExpr(s.Post))
+		}
+		post = strings.Join(posts, ", ")
+		w.ln("%s%sfor (let %s; %s; %s) {", fe.mark(s), labelPrefix(label), strings.Join(decls, ", "), cond, post)
+		fe.block(s.Body.List)
+		w.ln("}")
+		return
 	}
 	if s.Init != nil {
 		w.ln("{")
@@ -1054,6 +1083,10 @@ func (fe *funcEmitter) rangeVars(s *ast.RangeStmt, key, val string, keyT, valT t
 				}
 				val := fe.convert(b.src, b.srcT, v.Type())
 				if fe.sharedRangeVars[v] {
+					if fe.isSplit(v) {
+						fe.w.ln("%s;", fe.splitSetter(v, val))
+						continue
+					}
 					fe.w.ln("%s;", fe.varLvalue(v).set(val))
 					continue
 				}
@@ -1180,6 +1213,10 @@ func (fe *funcEmitter) rangeLoop(s *ast.RangeStmt, label string) {
 			return
 		}
 		// range over integer (Go 1.22)
+		if v := rangeIntVar(fe.info, s, fe.pe.split); v != nil && !fe.sharedRangeVars[v] {
+			fe.rangePair(s, v, m+lp)
+			return
+		}
 		i, n, key := fe.rangeKey(s), fe.tmp(), ""
 		if i == "" {
 			i, key = fe.tmp(), "-"
@@ -1597,11 +1634,11 @@ func (fe *funcEmitter) assignResults(tuple string) string {
 	case 0:
 		return "void 0"
 	case 1:
-		return fe.results[0] + " = " + tuple
+		return fe.resultSetter(0, tuple)
 	}
 	var parts []string
-	for i, r := range fe.results {
-		parts = append(parts, fmt.Sprintf("%s = %s[%d]", r, tuple, i))
+	for i := range fe.results {
+		parts = append(parts, fe.resultSetter(i, fmt.Sprintf("%s[%d]", tuple, i)))
 	}
 	return strings.Join(parts, ", ")
 }

@@ -33,6 +33,7 @@ go test ./...
 | --- | --- |
 | `TestGolden` | every parameterless exported function in `testdata/semantics/{basics,generics,goroutines,panics,stdlibuse}` returns the same value under native Go and in the ESM goesm builds |
 | `TestJS` | `test/js/*.test.mjs` (node:test) against built bundles |
+| `TestRandomInt64` | random programs computing on `int64` and `uint64` print what they print natively, with the values goesm chooses on two halves and with all of them (`GOESM_INT64=n` runs `n` programs of new seeds) |
 | `TestKnownGaps` | the documented differences from native Go still exist (`testdata/semantics/gaps`) |
 | `TestExamples` | `examples/*` run under Node.js, and Bun when it is installed, and print their `output.txt` |
 | `TestTSC` | the emitted TypeScript type-checks with strict `tsc` once its `@ts-nocheck` header is removed, and TypeScript callers see the Go types with the header in place |

@@ -12,6 +12,7 @@ import (
 	"go/constant"
 	"go/token"
 	"go/types"
+	"os"
 	"sort"
 	"strings"
 	"sync"
@@ -43,6 +44,10 @@ type Program struct {
 
 	byTypes map[*types.Package]*packages.Package
 	std     map[*packages.Package]bool
+	split64 string // $GOESM_SPLIT64, see split64.go
+	// hot are the functions computing on int64 or uint64 that may run many
+	// times (hot.go).
+	hot map[*types.Func]bool
 
 	// async is the set of functions (declarations by *types.Func, literals by
 	// *ast.FuncLit) that may block and are therefore lowered to async
@@ -305,6 +310,7 @@ func (p *Program) SetEntries(paths []string) {
 	p.protoUse() // which changes the syntax the analyses go through
 	p.analyzeBlocking()
 	p.refineBlocking()
+	p.findHot()
 }
 
 // ImportedEntry reports whether the entry package path is also imported by
@@ -354,6 +360,7 @@ func (p *Program) goMethodSuffix(fn *types.Func) string {
 // it.
 func NewProgram(fset *token.FileSet, pkgs []*packages.Package, std map[*packages.Package]bool) *Program {
 	p := &Program{
+		split64:  os.Getenv("GOESM_SPLIT64"),
 		Fset:     fset,
 		Pkgs:     pkgs,
 		std:      std,

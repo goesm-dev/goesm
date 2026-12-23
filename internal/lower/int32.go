@@ -359,11 +359,19 @@ func (fe *funcEmitter) lowConversion(e *ast.CallExpr) (low, bool) {
 		return low{}, false
 	}
 	fi, ok := intKind(from)
-	if !ok || fi.big {
+	if !ok {
 		return low{}, false
 	}
 	if tv := fe.info.Types[arg]; tv.Value != nil {
 		return low{}, false // an untyped constant has no representation of its own
+	}
+	if fi.big {
+		if !fe.isPair(arg) {
+			return low{}, false
+		}
+		g := &pairGen{fe: fe}
+		_, lo := g.expr(arg)
+		return low{wrapPre2(g, lo), int32Span}, true
 	}
 	if fi.bits > 32 {
 		// ToInt32, which every use of a low that is no addend makes, takes
@@ -555,11 +563,14 @@ func (fe *funcEmitter) int32Params(fields *ast.FieldList) {
 // modulo 2^32 and assignments of results that may have the top bit set
 // outweigh the uses of their values, each counted 8 times per enclosing
 // loop.
-func int32Vars(info *types.Info, fd *ast.FuncDecl, boxed map[*types.Var]bool) map[*types.Var]bool {
+//
+// pairs are the expressions computed on halves (split64.go), which take the
+// int32 of a uint32 they convert.
+func int32Vars(info *types.Info, fd *ast.FuncDecl, boxed map[*types.Var]bool, pairs map[ast.Expr]bool) map[*types.Var]bool {
 	if int32Off || fd.Body == nil {
 		return nil
 	}
-	a := &int32Analysis{info: info, cands: map[*types.Var]*int32Cand{}}
+	a := &int32Analysis{info: info, pairs: pairs, cands: map[*types.Var]*int32Cand{}}
 	for _, f := range fd.Type.Params.List {
 		for _, id := range f.Names {
 			a.declare(id, fd, boxed)
@@ -601,6 +612,7 @@ func int32Vars(info *types.Info, fd *ast.FuncDecl, boxed map[*types.Var]bool) ma
 
 type int32Analysis struct {
 	info  *types.Info
+	pairs map[ast.Expr]bool
 	cands map[*types.Var]*int32Cand
 }
 
@@ -835,7 +847,7 @@ func (a *int32Analysis) use(stack []ast.Node) (mod bool, to *types.Var) {
 					}
 					continue // uint32(x) of a type with underlying type uint32
 				}
-				return false, nil
+				return a.pairs[p], nil // uint64(x)
 			}
 			return isRotateLeft32(a.info, p) && p.Args[0] == n, nil
 		case *ast.AssignStmt:
