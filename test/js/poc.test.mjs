@@ -404,7 +404,13 @@ test("JS calling ABI: a Go function and its wrapper", async () => {
   const convert = (...a) => a;
   assert.deepEqual(abi.callGoFunc(rt.box(t, f), ["a"], convert), [rt.tString, "a!"]);
   const two = rt.funcOf([rt.tInt], [rt.tInt, rt.tBool], false);
-  assert.deepEqual(abi.callGoFunc(rt.box(two, (recv, n) => { rt.$R.r1 = recv === "recv"; return n; }), [3], convert, "recv"), [[rt.tInt, 3, 0], [rt.tBool, true, 1]]);
+  assert.deepEqual(abi.callGoFunc(rt.box(two, (n) => { rt.$R.r1 = true; return n; }), [3], convert), [[rt.tInt, 3, 0], [rt.tBool, true, 1]]);
+  // The type of a method may be the function that makes it.
+  const v = { n: 1 };
+  const withPair = rt.named("main", "P");
+  rt.setUnderlying(withPair, rt.structOf([], class {}));
+  rt.addMethods(withPair, { Pair: [(recv, n) => { rt.$R.r1 = recv === v; return n; }, () => two] });
+  assert.deepEqual(abi.callGoMethod(rt.box(withPair, v), "Pair", [3], convert), [[rt.tInt, 3, 0], [rt.tBool, true, 1]]);
 });
 
 test("JS calling ABI: converting again keeps what did not change", async () => {

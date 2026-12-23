@@ -573,10 +573,16 @@ export function goFuncOf(f: any): ((...a: any[]) => any) | undefined {
 // callGoFunc calls the Go function v holds with args, converting these and
 // the results as the wrapper goFuncToJS makes of a function an exported
 // function returns does. convert, if given, takes the place of goToJS for the
-// results, with their index if there are several. recv is the receiver when v
-// holds the function of a method.
-export function callGoFunc(v: Iface, args: any[], convert?: Convert, recv: any = noRecv): any {
-  return callGo(v.t, v.v, recv, args, true, convert);
+// results, with their index if there are several.
+export function callGoFunc(v: Iface, args: any[], convert?: Convert): any {
+  return callGo(v.t, v.v, noRecv, args, true, convert);
+}
+
+// callGoMethod calls the exported method called name of the Go value v holds,
+// as callGoFunc calls a function.
+export function callGoMethod(v: Iface, name: string, args: any[], convert?: Convert): any {
+  const m = v.t.methods.get(name)!;
+  return callGo(methodType(m), m.fn, v.v, args, true, convert);
 }
 
 // jsFuncToGo wraps the JavaScript function f for Go to call as a function of
