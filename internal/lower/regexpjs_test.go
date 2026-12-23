@@ -31,11 +31,10 @@ func TestTranslateRegexp(t *testing.T) {
 		{`(?:(a)|b)+`, ""}, // JavaScript resets the capture in each iteration
 		{`(?:(a)?b)+`, ""}, // likewise
 		{`(?:(?:(a)b)*c)+`, ""},
-		{`^(\w+,)*(\w+)$`, `^([0-9A-Z_a-z]+,)*([0-9A-Z_a-z]+)$`}, // each iteration sets it
-		{`(?:(?:(a)b)+c)+`, `(?:(?:(a)b)+c)+`},
-		{`(?:|a)?`, ""},    // an iteration that matches nothing
-		{`(a+)+b`, ""},     // exponential backtracking
-		{`(?:a+b?)+c`, ""}, // likewise, in one repetition or the one around it
+		{`^(\w+,)*(\w+)$`, ""}, // each iteration sets it, but the stack can overflow
+		{`(?:|a)?`, ""},        // an iteration that matches nothing
+		{`(a+)+b`, ""},         // exponential backtracking
+		{`(?:a+b?)+c`, ""},     // likewise, in one repetition or the one around it
 		{`(?:\w+\s?)*$`, ""},
 		{`(?:x|a+b*)+c`, ""},
 		// The inner repetition is not needed (denest).

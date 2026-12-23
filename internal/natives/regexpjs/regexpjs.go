@@ -60,8 +60,8 @@ import (
 // do not overlap: unicode-range:\s*([^;]+); is translated, \d+\d+x is not.
 // Who writes a pattern in a program decides that its quadratic time will
 // do, but a pattern made at run time may be anyone's: a program matches one
-// that is not linear with Go's engine in all but short strings (jsMax in the
-// patch of regexp.go).
+// that is not linear with Go's engine in all but short strings
+// (rxMaxQuadratic).
 
 // The kinds of a translated pattern, as in runtime/src/natives.ts, 0 for the
 // others.
@@ -78,20 +78,43 @@ const (
 // of String.replace can refer to.
 const rxMaxGroups = 99
 
+// The length in bytes of the longest string to match with the RegExp of a
+// pattern made at run time.
+const (
+	// One that can take quadratic time. \d+x takes about 10 ms on that
+	// many digits.
+	rxMaxQuadratic = 4 << 10
+	// One with a repetition of more than a character, divided by the length
+	// of the RegExp: each iteration takes the engine's stack, of 64 MB, for
+	// every group and choice in it. V8 throws a RangeError when that is
+	// full, and JavaScriptCore finds no match.
+	rxMaxDeep = 4 << 20
+	// One with a repetition of a character that can be above U+FFFF, which
+	// is two alternatives in the RegExp.
+	rxMaxPairs = 1 << 20
+)
+
 // rxTranslate returns the source and the kind of the RegExp that matches as
-// the pattern parsed as re does, and whether it takes linear time, or ok ==
-// false if Go's engine must match it. maxPositions bounds the characters of
-// the pattern, its counted repetitions expanded, and steps the time that
-// finding out whether it is safe takes.
-func rxTranslate(re *syntax.Regexp, maxPositions, steps int) (src string, kind int, linear, ok bool) {
-	a := rxAnalysis{max: maxPositions, steps: steps}
+// the pattern parsed as re does, or ok == false if Go's engine must match it.
+//
+// If late is set, the pattern is one made at run time, by a program that has
+// Go's engine too: max is then the length of the longest string to match with
+// the RegExp, 0 for any, finding out whether it is safe takes less time, and
+// a repetition can have a capture group that each iteration sets. For a
+// pattern known at compile time a program may have the RegExp only, which
+// that would make run out of its stack in strings of a few megabytes.
+func rxTranslate(re *syntax.Regexp, late bool) (src string, kind, max int, ok bool) {
+	a := rxAnalysis{max: 2000, steps: 1 << 22, late: late}
+	if late {
+		a.max, a.steps = 1000, 1<<15
+	}
 	re = a.denest(rxDenull(re))
-	if re.MaxCap() > rxMaxGroups || !rxCheck(re, rxOnce) {
-		return "", 0, false, false
+	if re.MaxCap() > rxMaxGroups || !a.check(re, rxOnce) {
+		return "", 0, 0, false
 	}
 	degree := a.degree(re)
 	if degree > 2 {
-		return "", 0, false, false
+		return "", 0, 0, false
 	}
 	kind = rxBytes
 	if rxNullable(re, true) {
@@ -105,7 +128,18 @@ func rxTranslate(re *syntax.Regexp, maxPositions, steps int) (src string, kind i
 	}
 	var b strings.Builder
 	rxWrite(&b, re)
-	return b.String(), kind, degree == 1, true
+	if late {
+		switch {
+		case a.deep:
+			max = rxMaxDeep / b.Len()
+		case a.pairs:
+			max = rxMaxPairs
+		}
+		if degree == 2 && (max == 0 || max > rxMaxQuadratic) {
+			max = rxMaxQuadratic
+		}
+	}
+	return b.String(), kind, max, true
 }
 
 // rxDenull rewrites each greedy x* and x+ whose x matches the empty string
@@ -117,7 +151,7 @@ func rxTranslate(re *syntax.Regexp, maxPositions, steps int) (src string, kind i
 // is to leave the loop, which the iteration only reaches once x's other
 // choices failed, as in y*. The rewritten pattern has no repeated
 // subexpression that matches the empty string, which JavaScript stops,
-// and so passes rxCheck: goldmark's (?:[ \t]|(?:\r\n|\n){0,1})*, one
+// and so passes check: goldmark's (?:[ \t]|(?:\r\n|\n){0,1})*, one
 // space or one newline, any number of times, is (?:[ \t]|\r\n|\n)*.
 func rxDenull(re *syntax.Regexp) *syntax.Regexp {
 	var subs []*syntax.Regexp
@@ -257,19 +291,19 @@ func rxHasCapture(re *syntax.Regexp) bool {
 	return false
 }
 
-// What rxCheck knows of where a subexpression is.
+// What check knows of where a subexpression is.
 const (
 	rxOnce      = iota // in no repetition that can match more than once
 	rxEach             // in one, and matched in each iteration
 	rxSometimes        // in one, but an iteration may do without it
 )
 
-// rxCheck reports whether re has no capture group that an iteration of a
+// check reports whether re has no capture group that an iteration of a
 // repetition may do without, as JavaScript forgets there what it matched in
 // the iteration before, no repeated subexpression that can match the empty
 // string, and no alternation with two alternatives that can (whose epsilon
 // paths would multiply).
-func rxCheck(re *syntax.Regexp, in int) bool {
+func (a *rxAnalysis) check(re *syntax.Regexp, in int) bool {
 	switch re.Op {
 	case syntax.OpCapture:
 		if in == rxSometimes {
@@ -287,7 +321,10 @@ func rxCheck(re *syntax.Regexp, in int) bool {
 				in = rxSometimes
 			}
 		} else if re.Op != syntax.OpQuest && (re.Op != syntax.OpRepeat || re.Max != 1) {
-			in = rxEach
+			in = rxSometimes
+			if a.late {
+				in = rxEach
+			}
 		}
 	case syntax.OpAlternate:
 		if in != rxOnce {
@@ -304,7 +341,7 @@ func rxCheck(re *syntax.Regexp, in int) bool {
 		}
 	}
 	for _, sub := range re.Sub {
-		if !rxCheck(sub, in) {
+		if !a.check(sub, in) {
 			return false
 		}
 	}
@@ -354,6 +391,9 @@ type rxAnalysis struct {
 	sets   [][]rune // position -> rune ranges in order (pairs, as syntax's classes), never empty
 	follow [][]int
 	loops  []int // the positions in a repetition without a limit
+	deep   bool  // whether there is one of more than a character
+	pairs  bool  // whether there is one of a character that can be above U+FFFF
+	late   bool  // see rxTranslate
 	max    int   // the most positions
 	steps  int   // left before giving up on the pattern
 }
@@ -479,6 +519,16 @@ func (a *rxAnalysis) build(re *syntax.Regexp) rxInfo {
 		n := len(a.sets)
 		x := a.build(re.Sub[0])
 		a.steps -= len(a.sets) - n
+		switch re.Sub[0].Op {
+		case syntax.OpLiteral, syntax.OpCharClass, syntax.OpAnyChar, syntax.OpAnyCharNotNL:
+			if len(a.sets) != n+1 {
+				a.deep = true
+			} else if set := a.sets[n]; set[len(set)-1] > 0xFFFF {
+				a.pairs = true
+			}
+		default:
+			a.deep = true
+		}
 		for p := n; p < len(a.sets); p++ {
 			a.loops = append(a.loops, p)
 		}

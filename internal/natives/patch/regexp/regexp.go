@@ -81,12 +81,6 @@ func compile(expr string, mode syntax.Flags, longest bool) (*Regexp, error) {
 // at compile time. The lowering writes its body.
 func latePatterns() bool { return true }
 
-// maxQuadratic is the length in bytes of the longest string that a pattern
-// made at run time matches with a RegExp if that can take quadratic time.
-// Such a pattern may come from a user, whom a program relies on Go's linear
-// time for. \d+x takes a RegExp about 10 ms on that many digits.
-const maxQuadratic = 4 << 10
-
 // translate returns the Regexp of expr matched with a RegExp, nil if Go's
 // engine must match it, or the error of expr. A program whose patterns are
 // all known at compile time leaves it out.
@@ -95,16 +89,13 @@ func translate(expr string) (*Regexp, error) {
 	if err != nil {
 		return nil, err
 	}
-	src, kind, linear, ok := rxTranslate(tree, 1000, 1<<15)
+	src, kind, max, ok := rxTranslate(tree, true)
 	if !ok {
 		return nil, nil
 	}
 	names := tree.CapNames()
 	re := newRegexpJS(expr, newJS(src, kind, len(names)-1, strings.Join(names[1:], ",")), names)
-	re.late = true
-	if !linear {
-		re.jsMax = maxQuadratic
-	}
+	re.late, re.jsMax = true, max
 	return re, nil
 }
 
@@ -173,10 +164,10 @@ func compileGo(expr string, mode syntax.Flags, longest bool) (*Regexp, error) {
 
 // goEngine returns re compiled for Go's engine, for what a RegExp cannot
 // do: read a RuneReader only as far as the match needs, match
-// leftmost-longest, and search a long string in linear time (jsMax). The
-// engines it returns are never changed afterwards, so copies of re that
-// share them, Longest or not, stay independent, also while a search on one
-// of them is waiting for its RuneReader.
+// leftmost-longest, and search a string longer than jsMax. The engines it
+// returns are never changed afterwards, so copies of re that share them,
+// Longest or not, stay independent, also while a search on one of them is
+// waiting for its RuneReader.
 func (re *Regexp) goEngine() *Regexp {
 	p := &re.goRe
 	if re.longest {

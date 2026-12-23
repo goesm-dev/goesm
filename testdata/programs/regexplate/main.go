@@ -159,6 +159,13 @@ func main() {
 	}
 	show(`\d+x`, strings.Repeat("1", 200000), strings.Repeat("1", 200000)+"x")
 
+	// Strings that would fill the stack of a RegExp.
+	million := strings.Repeat("a", 1000000)
+	for _, p := range []string{`^(((((((((a)))))))))+$`, `^(?:(a)b?c?d?e?f?g?h?i?j?)+$`} {
+		re := regexp.MustCompile(p)
+		fmt.Println(p, re.MatchString(million), re.MatchString(million+"!"), re.MatchString(million[:150000]))
+	}
+
 	// Many characters, groups and alternatives.
 	show(`(?:ab){500}`, strings.Repeat("ab", 1001), "ab")
 	show(`(?:a{10}b?){20}c`, strings.Repeat("aaaaaaaaaab", 20)+"c", "a")
