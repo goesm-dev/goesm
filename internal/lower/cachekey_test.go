@@ -40,7 +40,7 @@ var covered = map[string]bool{
 	// The package a package is initialized after, recorded for the package.
 	"InitAfter":      true,
 	"UnicodeClasses": true,
-	"RegexpJS":       true, "RegexpOnlyJS": true,
+	"RegexpJS":       true, "RegexpOnlyJS": true, "RegexpLate": true,
 	"JSONv2": true, "jsonLeftOut": true,
 	"HTTPDialers": true, "FieldLeftOut": true,
 	"protoUse": true, "protoLeftOut": true,

@@ -104,13 +104,15 @@ func (f lazyFlag) match(op syntax.EmptyOp) bool {
 // Regexp async, those of the patterns matched with a RegExp too. find
 // never calls the engines with a RuneReader, and calls them with an input
 // of a concrete type (findIn), so goesm keeps those calls synchronous.
-//
-//goesm:original findGo
 func (re *Regexp) find(r io.RuneReader, b []byte, s string, pos int, ncap int, dstCap []int) []int {
 	if re.js == nil {
 		return re.findText(b, s, pos, ncap, dstCap)
 	}
-	if re.longest {
+	n := len(s)
+	if b != nil {
+		n = len(b)
+	}
+	if !re.usesJS(n) {
 		return re.goEngine().findText(b, s, pos, ncap, dstCap)
 	}
 	if b != nil {
@@ -127,13 +129,18 @@ func (re *Regexp) find(r io.RuneReader, b []byte, s string, pos int, ncap int, d
 	return append(dstCap, m...)
 }
 
-// findReader is find for a RuneReader, with Go's engines, which read it
-// only as far as the match needs.
+// findReader is find for a RuneReader, with Go's engine for one, which reads
+// it only as far as the match needs.
 func (re *Regexp) findReader(r io.RuneReader, pos int, ncap int, dstCap []int) []int {
 	if re.js != nil {
 		re = re.goEngine()
 	}
-	return re.findGo(r, nil, "", pos, ncap, dstCap)
+	if dstCap == nil {
+		// Make sure 'return dstCap' is non-nil.
+		dstCap = arrayNoInts[:0:0]
+	}
+	m := re.get()
+	return re.run(m, m.inputs.newReader(r), pos, ncap, dstCap)
 }
 
 // findText is Go's find for b, or s if b is nil.
@@ -145,7 +152,7 @@ func (re *Regexp) findText(b []byte, s string, pos int, ncap int, dstCap []int) 
 }
 
 // findIn is Go's find for the input i of length end, which is not a
-// RuneReader.
+// RuneReader. It has no onepass engine (compileOnePass).
 func (re *Regexp) findIn(i input, end int, pos int, ncap int, dstCap []int) []int {
 	if dstCap == nil {
 		// Make sure 'return dstCap' is non-nil.
@@ -156,14 +163,15 @@ func (re *Regexp) findIn(i input, end int, pos int, ncap int, dstCap []int) []in
 		return nil
 	}
 
-	if re.onepass != nil {
-		return re.onePassIn(i, pos, ncap, dstCap)
-	}
 	if end < re.maxBitStateLen {
 		return re.backtrackIn(i, end, pos, ncap, dstCap)
 	}
 
-	m := re.get()
+	return re.run(re.get(), i, pos, ncap, dstCap)
+}
+
+// run matches i with the machine m of re, and puts it back.
+func (re *Regexp) run(m *machine, i input, pos, ncap int, dstCap []int) []int {
 	m.init(ncap)
 	if !m.match(i, pos) {
 		re.put(m)
@@ -172,120 +180,6 @@ func (re *Regexp) findIn(i input, end int, pos int, ncap int, dstCap []int) []in
 
 	dstCap = append(dstCap, m.matchcap...)
 	re.put(m)
-	return dstCap
-}
-
-// onePassIn is doOnePass for the input i.
-func (re *Regexp) onePassIn(i input, pos, ncap int, dstCap []int) []int {
-	startCond := re.cond
-	if startCond == ^syntax.EmptyOp(0) { // impossible
-		return nil
-	}
-
-	m := newOnePassMachine()
-	if cap(m.matchcap) < ncap {
-		m.matchcap = make([]int, ncap)
-	} else {
-		m.matchcap = m.matchcap[:ncap]
-	}
-
-	matched := false
-	for i := range m.matchcap {
-		m.matchcap[i] = -1
-	}
-
-	r, r1 := endOfText, endOfText
-	width, width1 := 0, 0
-	r, width = i.step(pos)
-	if r != endOfText {
-		r1, width1 = i.step(pos + width)
-	}
-	var flag lazyFlag
-	if pos == 0 {
-		flag = newLazyFlag(-1, r)
-	} else {
-		flag = i.context(pos)
-	}
-	pc := re.onepass.Start
-	inst := &re.onepass.Inst[pc]
-	// If there is a simple literal prefix, skip over it.
-	if pos == 0 && flag.match(syntax.EmptyOp(inst.Arg)) &&
-		len(re.prefix) > 0 && i.canCheckPrefix() {
-		// Match requires literal prefix; fast search for it.
-		if !i.hasPrefix(re) {
-			goto Return
-		}
-		pos += len(re.prefix)
-		r, width = i.step(pos)
-		r1, width1 = i.step(pos + width)
-		flag = i.context(pos)
-		pc = int(re.prefixEnd)
-	}
-	for {
-		inst = &re.onepass.Inst[pc]
-		pc = int(inst.Out)
-		switch inst.Op {
-		default:
-			panic("bad inst")
-		case syntax.InstMatch:
-			matched = true
-			if len(m.matchcap) > 0 {
-				m.matchcap[0] = 0
-				m.matchcap[1] = pos
-			}
-			goto Return
-		case syntax.InstRune:
-			if !inst.MatchRune(r) {
-				goto Return
-			}
-		case syntax.InstRune1:
-			if r != inst.Rune[0] {
-				goto Return
-			}
-		case syntax.InstRuneAny:
-			// Nothing
-		case syntax.InstRuneAnyNotNL:
-			if r == '\n' {
-				goto Return
-			}
-		// peek at the input rune to see which branch of the Alt to take
-		case syntax.InstAlt, syntax.InstAltMatch:
-			pc = int(onePassNext(inst, r))
-			continue
-		case syntax.InstFail:
-			goto Return
-		case syntax.InstNop:
-			continue
-		case syntax.InstEmptyWidth:
-			if !flag.match(syntax.EmptyOp(inst.Arg)) {
-				goto Return
-			}
-			continue
-		case syntax.InstCapture:
-			if int(inst.Arg) < len(m.matchcap) {
-				m.matchcap[inst.Arg] = pos
-			}
-			continue
-		}
-		if width == 0 {
-			break
-		}
-		flag = newLazyFlag(r, r1)
-		pos += width
-		r, width = r1, width1
-		if r != endOfText {
-			r1, width1 = i.step(pos + width)
-		}
-	}
-
-Return:
-	if !matched {
-		freeOnePassMachine(m)
-		return nil
-	}
-
-	dstCap = append(dstCap, m.matchcap...)
-	freeOnePassMachine(m)
 	return dstCap
 }
 

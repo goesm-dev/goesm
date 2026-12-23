@@ -294,6 +294,9 @@ func (pe *pkgEmitter) leftOut(fd *ast.FuncDecl) bool {
 		return fd.Recv != nil && transportDials[pe.info.Defs[fd.Name].(*types.Func).FullName()] && !pe.prog.HTTPDialers()
 	case "regexp":
 		fn, ok := pe.info.Defs[fd.Name].(*types.Func)
+		if ok && fn.FullName() == regexpTranslate {
+			return !pe.prog.RegexpLate()
+		}
 		return ok && regexpLeftOut[fn.FullName()] && pe.prog.RegexpOnlyJS()
 	}
 	return false
@@ -323,6 +326,12 @@ func (pe *pkgEmitter) emitStdFuncDecl(file *ast.File, fd *ast.FuncDecl) {
 		// A constant (HTTPDialers, httpdial.go).
 		fn := pe.info.Defs[fd.Name].(*types.Func)
 		pe.funcs.ln("%sfunction %s(): boolean { return %v; }", pe.tab.mark(fd.Pos()), pe.funcDeclName(fd, fn), pe.prog.HTTPDialers())
+		return
+	}
+	if pe.pkg.PkgPath == "regexp" && fd.Recv == nil && fd.Name.Name == "latePatterns" {
+		// A constant (RegexpLate, reach.go).
+		fn := pe.info.Defs[fd.Name].(*types.Func)
+		pe.funcs.ln("%sfunction %s(): boolean { return %v; }", pe.tab.mark(fd.Pos()), pe.funcDeclName(fd, fn), pe.prog.RegexpLate())
 		return
 	}
 	if pe.pkg.PkgPath == "regexp" && fd.Recv == nil && fd.Name.Name == "jsPattern" {

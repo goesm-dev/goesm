@@ -42,6 +42,35 @@ var goroot embed.FS
 //go:embed patch
 var patches embed.FS
 
+// The translation of a pattern to a RegExp, a package that the compiler
+// uses (internal/lower/regexpjs.go), is also a patch of package regexp, in
+// its file onepass.go, with which programs translate the patterns made at
+// run time.
+//
+//go:embed regexpjs/regexpjs.go
+var regexpjs string
+
+const regexpjsPatch = "patch/regexp/onepass.go"
+
+// readPatch returns the source of the patch name.
+func readPatch(name string) ([]byte, error) {
+	if name == regexpjsPatch {
+		return []byte(strings.Replace(regexpjs, "\npackage regexpjs\n", "\npackage regexp\n", 1)), nil
+	}
+	return patches.ReadFile(name)
+}
+
+// walkPatches calls f with the name of each patch.
+func walkPatches(f func(name string)) {
+	fs.WalkDir(patches, "patch", func(p string, d fs.DirEntry, err error) error {
+		if err == nil && !d.IsDir() && strings.HasSuffix(p, ".go") {
+			f(p)
+		}
+		return err
+	})
+	f(regexpjsPatch)
+}
+
 // File is the replacement source of one standard library package.
 type File struct {
 	Name string // display path, e.g. goesm/natives/runtime/runtime.go
@@ -75,7 +104,7 @@ func Replacement(importPath string) (f File, ok bool) {
 // package that is otherwise compiled from its original source.
 func Patch(importPath, base string) (f File, ok bool) {
 	name := path.Join("patch", importPath, base)
-	src, err := patches.ReadFile(name)
+	src, err := readPatch(name)
 	if err != nil {
 		return File{}, false
 	}
@@ -86,11 +115,8 @@ func Patch(importPath, base string) (f File, ok bool) {
 // its package's import path and its base name.
 func PatchedFiles() [][2]string {
 	var files [][2]string
-	fs.WalkDir(patches, "patch", func(p string, d fs.DirEntry, err error) error {
-		if err == nil && !d.IsDir() && strings.HasSuffix(p, ".go") {
-			files = append(files, [2]string{strings.TrimPrefix(path.Dir(p), "patch/"), path.Base(p)})
-		}
-		return err
+	walkPatches(func(p string) {
+		files = append(files, [2]string{strings.TrimPrefix(path.Dir(p), "patch/"), path.Base(p)})
 	})
 	return files
 }
@@ -110,11 +136,8 @@ func HasModulePatches() bool {
 
 var patched = sync.OnceValue(func() map[string]map[string]bool {
 	m := map[string]map[string]bool{}
-	fs.WalkDir(patches, "patch", func(p string, d fs.DirEntry, err error) error {
-		if err != nil || d.IsDir() || !strings.HasSuffix(p, ".go") {
-			return err
-		}
-		src, _ := patches.ReadFile(p)
+	walkPatches(func(p string) {
+		src, _ := readPatch(p)
 		f, err := parser.ParseFile(token.NewFileSet(), p, src, parser.SkipObjectResolution)
 		if err != nil {
 			panic("goesm: bad patch " + p + ": " + err.Error())
@@ -128,7 +151,6 @@ var patched = sync.OnceValue(func() map[string]map[string]bool {
 				m[pkg][n] = true
 			}
 		}
-		return nil
 	})
 	return m
 })
