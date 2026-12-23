@@ -87,8 +87,7 @@ export function goToJS(t: Type, v: any, ex = false): any {
         return b;
       }
       const e = t.elem!, out = new Array(n);
-      if (e.kind === Kind.String) for (let i = 0; i < n; i++) out[i] = toJSString(a[o + i]);
-      else if (plain(e)) for (let i = 0; i < n; i++) out[i] = a[o + i];
+      if (plain(e)) for (let i = 0; i < n; i++) out[i] = a[o + i];
       else for (let i = 0; i < n; i++) out[i] = goToJS(e, a[o + i], ex);
       return out;
     }
@@ -115,8 +114,7 @@ export function goToJS(t: Type, v: any, ex = false): any {
       const o: Record<string, any> = {};
       for (let i = 0; i < fs.length; i++) {
         const f = fs[i], x = v[f.prop];
-        if (f.simple) o[f.name] = typeof x === "string" ? toJSString(x) : x;
-        else if (!f.flatten) setProp(o, f.name, goToJS(f.type, x, ex));
+        if (!f.flatten) setProp(o, f.name, f.simple ? x : goToJS(f.type, x, ex));
         else {
           const p = goToJS(f.type, x, ex && f.type.kind !== Kind.Pointer); // null for a nil *T: no fields, as encoding/json
           // As in encoding/json, a field of the outer struct hides one of
@@ -304,7 +302,7 @@ interface JSField {
   prop: string; // the Go value's property
   name: string; // the JS object's
   type: Type;
-  simple: boolean; // its values are strings, or the same in Go and JavaScript
+  simple: boolean; // its values are the same in Go and JavaScript (plain)
   flatten: boolean; // an embedded struct or *struct without a json name: its fields are the object's
 }
 
@@ -329,22 +327,17 @@ function jsFields(t: Type): JSFields {
     const tagName = m ? m[1].split(",")[0] : "";
     if (tagName === "-") continue;
     const name = tagName || f.name;
-    fs.push({ prop: f.prop, name, type: f.type, simple: (f.type.kind === Kind.String || plain(f.type)) && name !== "__proto__", flatten: promotes && !tagName });
+    fs.push({ prop: f.prop, name, type: f.type, simple: plain(f.type), flatten: promotes && !tagName });
     if (!promotes || tagName) fs.direct.add(name);
   }
   fieldCache.set(t, fs);
   return fs;
 }
 
-// plain reports whether values of t are the same in Go and JavaScript.
+// plain reports whether values of t are the same in Go and JavaScript: bools
+// and numbers. Uint8 is not, as a []byte is a Uint8Array.
 function plain(t: Type): boolean {
-  switch (t.kind) {
-    case Kind.Bool: case Kind.Int: case Kind.Int8: case Kind.Int16: case Kind.Int32: case Kind.Int64:
-    case Kind.Uint: case Kind.Uint16: case Kind.Uint32: case Kind.Uint64: case Kind.Uintptr:
-    case Kind.Float32: case Kind.Float64:
-      return true;
-  }
-  return false;
+  return t.kind <= Kind.Float64 && t.kind !== Kind.Uint8;
 }
 
 // goArgsToJS converts the variadic arguments s of element type elem to the
@@ -514,7 +507,7 @@ export function goToJSAgain(t: Type, v: any, before: any): any {
       let o: Record<string, any> | null = null;
       for (let i = 0; i < fs.length; i++) {
         const f = fs[i], x = v[f.prop], b = before[f.name];
-        const y = f.simple ? typeof x === "string" ? toJSString(x) : x : goToJSAgain(f.type, x, b);
+        const y = f.simple ? x : goToJSAgain(f.type, x, b);
         if (o !== null) o[f.name] = y;
         else if (!Object.is(y, b)) {
           o = {};
@@ -536,7 +529,7 @@ function arrayAgain(t: Type, a: any[], o: number, n: number, before: any[]): any
   let moved: Map<any, any> | null = null;
   const s = t.kind === Kind.Pointer ? t.elem! : t;
   const id = s.kind === Kind.Struct ? jsFields(s)[0] : undefined;
-  const keyed = id !== undefined && id.simple && id.type.kind !== Kind.Bool;
+  const keyed = id !== undefined && (id.simple ? id.type.kind !== Kind.Bool : id.type.kind === Kind.String);
   for (let i = 0; i < n; i++) {
     const x = a[o + i];
     let b = before[i];
