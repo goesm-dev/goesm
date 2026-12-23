@@ -23,7 +23,7 @@ import {
   makeSlice, mapLen, numGoroutine, runtimePanic, sizeOf, store, panic, append,
   tBool, tFloat32, tFloat64, tInt, tInt16, tInt32, tInt8, tString, tUint, tUint16, tUint32, tUint8,
   alignOf, arrayElemRef, arrayOf, bytesToString, c64, chanCap, chanOf, close, encodeRune, equal, fieldRef, canonical,
-  funcOf, icall, makeChan, makeMap, mapClear, mapDelete, mapLookup, mapOf, mapRange, mapSet, methodKey,
+  funcOf, icall, makeChan, makeMap, mapClear, mapDelete, mapLookup, mapOf, mapRange, mapSet, methodKey, methodType,
   newPtr, plainPanic, ptrTo, runesToString, select, slice, sliceArray, sliceClear, sliceData,
   arrayCap, sliceElemRef, sliceLit, sliceToArrayPtr, sliceOf, stringToBytes, stringToRunes, getG, setGLSPropagate, ptrAt, topString,
   goThrown, typeArgsName, $R, tuple, untuple, jsNull, toRef, fromRef, isASCII, noteASCII, setHTTPServer, hostListen, hostBuiltin, decodeRuneAt,
@@ -1709,7 +1709,7 @@ function methodList(t: Type): ReflectMethod[] {
       for (const m of t.imethods) ms.push({ name: m.name, pkgPath: m.pkgPath, type: m.type, key: methodKey(m.name, m.pkgPath) });
     } else {
       for (const [key, impl] of t.methods) {
-        if (!key.includes(".")) ms.push({ name: key, pkgPath: "", type: impl.type, key });
+        if (!key.includes(".")) ms.push({ name: key, pkgPath: "", type: methodType(impl), key });
       }
     }
     ms.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));

@@ -9,6 +9,7 @@ What does it cost to write in Go, with goesm, what a web app would otherwise get
 | [luxon](https://moment.github.io/luxon/) 3.7.2 | [`datetime`](datetime/datetime.go) with `time` | parse RFC 3339 timestamps with their offsets, shift them by calendar days, count the days between two, format a label, lay out the 42 days of a calendar month |
 | [neverthrow](https://github.com/supermacro/neverthrow) 8.2.0 | [`result`](result/result.go) with `errors`, `fmt`, `strconv` | validate 500 order lines, each step returning an error wrapped with its context, and total the valid ones |
 | [connect-es](https://connectrpc.com/docs/web/) 2.2.0 | [`rpc`](rpc/rpc.go) with connect-go and protobuf-go | 50 unary calls of a Connect service in the binary protobuf encoding, over `fetch` |
+| the same, on the server | [`rpcserver`](rpcserver/rpcserver.go) with connect-go and protobuf-go | answer 21 unary calls as a Cloudflare Worker does, each a `Request` in JSON or the binary encoding, one of them with an error |
 | [React](https://react.dev/) 19.3.0 | [`render`](render/render.go) with `html/template` | render a page of 100 products to HTML: React's `renderToString`, Go's templates |
 | [VitePress](https://vitepress.dev/) | [`markdown`](markdown/markdown.go) with [goldmark](https://github.com/yuin/goldmark) | render a CommonMark document to HTML with markdown-it 15.0.2, VitePress's renderer |
 | [Astro](https://astro.build/) | the same `markdown` | the same document with remark and rehype (unified 11), Astro's renderer, built for Node.js where Astro renders Markdown |
@@ -66,7 +67,7 @@ Three comparisons also have a second Go package under [light/](light), shown as 
 | @bufbuild/protobuf (JSON) | 1.6 ms | 2.7 ms | 0.61× | 1.8 ms | 2.3 ms | 0.78× |
 <!-- compare:end -->
 
-Sizes are of the minified ES module bundle, compressed with gzip at level 9. Times are the median of one workload run, after a warmup. The connect-es workload answers `fetch` in-process with encoded responses, so it times the client alone: encoding the request, the protocol and decoding the response.
+Sizes are of the minified ES module bundle, compressed with gzip at level 9. Times are the median of one workload run, after a warmup. The connect-es workload answers `fetch` in-process with encoded responses, so it times the client alone: encoding the request, the protocol and decoding the response. The connect-es (server) workload makes the `Request`s and reads the `Response`s too, the same way on both sides.
 
 ## Running
 
@@ -77,6 +78,7 @@ node build.mjs                      # builds goesm from this checkout, then both
 node run.mjs > ../results/node.jsonl
 bun run.mjs > ../results/bun.jsonl
 node report.mjs ../results/node.jsonl ../results/bun.jsonl   # updates the tables above
+node start.mjs rpcserver            # how long new processes take to the first result
 ```
 
 `GOESM=/path/to/goesm node build.mjs` uses another goesm binary, and `node build.mjs luxon` or `node run.mjs -quick luxon` limit a run to some comparisons. Run the timings with nothing else busy on the machine, and without `BUN_OPTIONS=--smol`, which changes how Bun collects garbage. The bundles are made with esbuild, minified, as browser ES modules; the Go side's few `node:` imports are left external.

@@ -160,10 +160,13 @@ const $z1 = () => 0;
 const typed = (a: number): number => (count + a);
 const pointer = /* @__PURE__ */ (() => $rt.ptrTo(T$type))();
 class T { constructor(public v: number) {} }
-const T$type = /* @__PURE__ */ $rt.defined("p", "T", () => {
-  $rt.setUnderlying(T$type, $rt.structOf([["v", $rt.tInt]], T), T);
-});
-$rt.flushTypes();
+const T$type = /* @__PURE__ */ $rt.defined("p", "T", () => $rt.structOf([["v", $rt.tInt]], T),
+  undefined, T, () => ({
+    "Get": [(r: any) => f(r.v), $t1],
+  }));
+const $t1 = () => $rt.funcOf([$t2()], [$rt.tInt], false);
+const $t2 = () => $rt.sliceOf($rt.tInt);
+const signature = /* @__PURE__ */ (() => $rt.ptrTo($t1()))();
 let count: number = 0;
 let handler: any = () => { handler = null; };
 function f(n: number): number {
