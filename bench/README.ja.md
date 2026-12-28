@@ -11,7 +11,7 @@
 | **Go wasm** | WebAssembly と `wasm_exec.js` | `GOOS=js GOARCH=wasm go build -ldflags=-s ./jsmain` | Go 1.27.5 |
 | **TinyGo wasm** | WebAssembly と `wasm_exec.js` | `tinygo build -target=wasm -opt=2 -no-debug ./jsmain` | TinyGo 0.45.0 |
 
-数値の目安として、基準を 2 つ載せています。1 つは**ネイティブ Go** で、同じカーネルを `go build` でこのマシン向けにコンパイルしたものです。もう 1 つは**手書き JS** で、同じ処理を慣用的な JavaScript で手書きした [js/handwritten.mjs](js/handwritten.mjs) です。手書き JS は、JS エンジン自体が各処理をどこまで速く実行できるかを示します。
+基準は 2 つあります。1 つは**ネイティブ Go** で、同じカーネルを `go build` でこのマシン向けにコンパイルしたものです。もう 1 つは**手書き JS** で、同じ処理を慣用的な JavaScript で手書きした [js/handwritten.mjs](js/handwritten.mjs) です。手書き JS は、JS エンジン自体が各処理をどこまで速く実行できるかを示します。
 
 最新の結果は [results/results.md](results/results.md) にあります。生データは [results/results.json](results/results.json) にあり、要約はルートの [README](../README.ja.md#性能) にあります。
 

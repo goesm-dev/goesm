@@ -2,7 +2,7 @@
 
 [日本語](use-cases.ja.md)
 
-goesm's support is defined by use case, not by language feature. The policy:
+goesm defines its support by use case:
 
 - **Supported:** the typical code of each use case below (roughly the 75th percentile of what people write for it) works as it does natively. Each row says how it is checked; most are compared with native Go in CI.
 - **Not supported yet:** less common code (up to roughly the 95th percentile) may work, but nothing guarantees it. The [list](#not-supported-yet) says what is known to be missing.

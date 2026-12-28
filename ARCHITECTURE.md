@@ -3,7 +3,7 @@
 [日本語](ARCHITECTURE.ja.md)
 
 goesm is a proof of concept for producing ES Modules from real Go packages: the current Go toolchain is the frontend, and goesm lowers Go semantics to a tree of ESM-ready TypeScript files, one per Go package, plus its runtime as TypeScript. Any ESM bundler (Vite, Rolldown, esbuild) or TypeScript-aware runtime (Bun, Node.js with type stripping) consumes that tree; `goesm build` bundles it with esbuild as a convenience.
-It is not "a Go-like language compiled to JavaScript". There is no custom syntax, no custom module system and no custom type system.
+goesm has no custom syntax, module system or type system.
 
 ## 1. Pipeline and responsibilities
 

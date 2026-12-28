@@ -2,7 +2,7 @@
 
 [English](gopherjs-comparison.md)
 
-GopherJS は Go→JavaScript の最も成熟した参考実装です。goesm は GopherJS の clone ではなく、「任意の bundler (Vite、Rolldown、esbuild。`goesm build` は esbuild を使う) や TypeScript を扱える runtime がそのまま読み込める、ESM 形式の TypeScript を出力する」ことで GopherJS が自前で持っている部分を外部に委ね、残りを現代の JS primitive で単純化することを狙っています。
+GopherJS は Go→JavaScript の最も成熟した参考実装です。goesm は、「任意の bundler (Vite、Rolldown、esbuild。`goesm build` は esbuild を使う) や TypeScript を扱える runtime がそのまま読み込める、ESM 形式の TypeScript を出力する」ことで GopherJS が自前で持っている部分を外部に委ね、残りを現代の JS primitive で単純化することを狙っています。
 
 GopherJS 側の記述は upstream の README / compatibility 文書と compiler / prelude の設計に基づく要約です (2026-10 時点の master。GopherJS の各 release は特定の Go release に対応し、現行は Go 1.21 系)。
 
