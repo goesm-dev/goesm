@@ -2,7 +2,7 @@
 
 [English](CONTRIBUTING.md)
 
-ご協力ありがとうございます。goesm は実験段階なので、native Go と goesm で振る舞いが違う Go プログラムを示す issue も、コードと同じくらい歓迎します。
+goesm は実験段階なので、native Go と goesm で振る舞いが違う Go プログラムを示す issue も、コードと同じくらい歓迎します。
 
 ## 方針
 

@@ -2,7 +2,7 @@
 
 [日本語](README.ja.md)
 
-What does it cost to write in Go, with goesm, what a web app would otherwise get from a popular JavaScript library? Each comparison here does the same job twice: once in a Go package compiled by goesm, and once in JavaScript with the library. Both sides are bundled the same way, and both are timed on the same workload, called from JavaScript. Like the JavaScript side, which imports what its workload calls, the Go side's bundle exports only the functions the workload calls, so that the bundler drops the rest, as it would in an app. The results of the two sides must be identical, or the run fails.
+This directory measures the size and speed of writing in Go, with goesm, what a web app would otherwise get from a popular JavaScript library. Each comparison does the same job twice: once in a Go package compiled by goesm, and once in JavaScript with the library. Both sides are bundled the same way, and both are timed on the same workload, called from JavaScript. Like the JavaScript side, which imports what its workload calls, the Go side's bundle exports only the functions the workload calls, so that the bundler drops the rest, as it would in an app. The results of the two sides must be identical, or the run fails.
 
 | Library | Go package | What both sides do |
 | --- | --- | --- |

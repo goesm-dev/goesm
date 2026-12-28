@@ -11,7 +11,7 @@ This directory compares the JavaScript goesm generates with the other ways of ru
 | **Go wasm** | WebAssembly + `wasm_exec.js` | `GOOS=js GOARCH=wasm go build -ldflags=-s ./jsmain` (Go 1.27.5) |
 | **TinyGo wasm** | WebAssembly + `wasm_exec.js` | `tinygo build -target=wasm -opt=2 -no-debug ./jsmain` (TinyGo 0.45.0) |
 
-Two references frame the numbers: **native Go** (the same kernels compiled by `go build` for the machine) and **hand-written JS** (the same workloads written by hand in idiomatic JavaScript, [js/handwritten.mjs](js/handwritten.mjs)), which shows what the JS engine itself makes of each workload.
+There are two references: **native Go** (the same kernels compiled by `go build` for the machine) and **hand-written JS** (the same workloads written by hand in idiomatic JavaScript, [js/handwritten.mjs](js/handwritten.mjs)), which shows what the JS engine itself makes of each workload.
 
 The latest results are in [results/results.md](results/results.md) (raw data: [results/results.json](results/results.json)); the main [README](../README.md#performance) summarizes them.
 

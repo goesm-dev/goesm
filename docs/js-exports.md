@@ -2,7 +2,7 @@
 
 [日本語](js-exports.ja.md)
 
-The exported functions of the Go package you build are JavaScript functions that take and return ordinary JavaScript values. goesm converts the arguments and the results at the boundary, according to the Go types of the declaration, with the table [`//goesm:import`](js-imports.md) uses in the other direction. Nothing is converted by hand.
+The exported functions of the Go package you build are JavaScript functions that take and return ordinary JavaScript values. goesm converts the arguments and the results at the boundary, according to the Go types of the declaration, with the table [`//goesm:import`](js-imports.md) uses in the other direction.
 
 ```go
 package shop

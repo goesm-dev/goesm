@@ -2,7 +2,7 @@
 
 [English](js-exports.md)
 
-ビルドした Go パッケージのエクスポートされた関数は、普通の JavaScript の値を受け取って返す JavaScript の関数になります。goesm は、宣言の Go の型に従って、引数と戻り値を境界で変換します。変換表は [`//goesm:import`](js-imports.ja.md) と同じもので、向きが逆になります。手で変換する必要はありません。
+ビルドした Go パッケージのエクスポートされた関数は、普通の JavaScript の値を受け取って返す JavaScript の関数になります。goesm は、宣言の Go の型に従って、引数と戻り値を境界で変換します。変換表は [`//goesm:import`](js-imports.ja.md) と同じもので、向きが逆になります。
 
 ```go
 package shop

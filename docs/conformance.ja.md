@@ -2,9 +2,7 @@
 
 [English](conformance.md)
 
-Go の意味論を決めるのは Go 自身なので、goesm の正しさは Go 自身のテストで判定します。`test/conformance_test.go` にある `TestGoConformance` は、Go 配布物の `test/` ディレクトリから `// run` テストを取り出します。そして 1 本ずつ goesm でビルドし、できた ES module を Node.js で実行します。判定には、Go 自身のテストランナーである `cmd/internal/testdir` が gc を検査するのと同じ方法を使います。合格の条件は、プログラムが正常終了し、stdout と stderr を合わせた出力がテストの隣にある `.out` ファイルと一致することです。`.out` がない場合は、出力が空であることが条件です。GopherJS も同じ方法で自身を検証しています。
-
-Node や Bun、ブラウザのテストスイートは使いません。それらは JS エンジンを検証するもので、goesm の検証にはなりません。JS エンジンは生成された ESM を動かす実行環境にすぎません。
+goesm は Go 自身のテストで検証します。`test/conformance_test.go` にある `TestGoConformance` は、Go 配布物の `test/` ディレクトリから `// run` テストを取り出します。そして 1 本ずつ goesm でビルドし、できた ES module を Node.js で実行します。判定には、Go 自身のテストランナーである `cmd/internal/testdir` が gc を検査するのと同じ方法を使います。合格の条件は、プログラムが正常終了し、stdout と stderr を合わせた出力がテストの隣にある `.out` ファイルと一致することです。`.out` がない場合は、出力が空であることが条件です。GopherJS も同じ方法で自身を検証しています。
 
 ## 実行方法
 
